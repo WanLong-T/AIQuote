@@ -1,13 +1,13 @@
-# AIQuote 前端目录说明
+# AIQuote 工程投标智能决策系统
 
-本文档对应 `E:\AIQuote\frontend` 当前实际目录，说明每个业务源码、配置文件和脚本的用途。
+本仓库采用 Vue 3、Quasar 和 TypeScript 组织四个业务模块。模块 3 已接入独立的 Python 本地分析服务；其余模块继续使用各自的工程和接口。
 
 项目采用 Vue 3 + Quasar CLI/Vite + TypeScript + CSR，使用 npm workspace 管理多个独立应用。Portal 只负责导航和 iframe 挂载，四个业务模块各自独立启动。
 
 ## 1. 顶层目录
 
 ```text
-frontend/
+AIQuote/
 ├─ apps/                         # 应用入口
 │  └─ portal/                    # 总入口，默认端口 3000
 ├─ packages/                     # 业务模块和共享包
@@ -102,10 +102,8 @@ Portal 默认嵌入地址：
 | `src/App.vue`            | 模块根组件，只渲染当前模块的 `router-view`。                                                                  |
 | `src/router/index.ts`    | 模块自己的 hash 路由和详情页路由。                                                                            |
 | `src/css/app.scss`       | 加载共享主题变量和布局，并设置全局基础样式。                                                                  |
-| `src/api/index.ts`       | 当前模块的接口类型、函数签名和本地假数据实现。所有函数都标注了 `TODO(api)`，以后替换这里即可接后端。          |
-| `src/mock/.gitkeep`      | 保留 mock 目录结构的占位文件；当前不启动 mock 服务端。                                                        |
-| `src/pages/index.vue`    | 模块首页的界面骨架。                                                                                          |
-| `src/pages/*-detail.vue` | 模块详情页占位界面，从 Vue Router 参数中读取详情 ID。                                                         |
+| `src/api/index.ts`       | 各模块自己的接口类型和请求方法；模块 3 已连接 `/api/module3`。                                                |
+| `src/pages/index.vue`    | 各模块的首页；模块 3 为可交互的投标工作台。                                                                    |
 
 ## 5. 全国项目地图模块
 
@@ -131,17 +129,20 @@ Portal 默认嵌入地址：
 | `src/router/index.ts`           | 路由 `/`、`/estimates`、`/estimates/:estimateId` 和未知路由重定向。                                                                                                |
 | `src/api/index.ts`              | 定义测算查询、摘要、详情、输入和结果类型；提供 `listEstimates(query)`、`getEstimateDetail(estimateId)`、`calculateEstimate(input)`。当前使用本地假数据和前端计算。 |
 
-## 7. 投标模板分析模块
+## 7. 投标模板分析模块（模块 3）
 
-目录：`packages/bid-template-analysis`
+网页位于 `packages/bid-template-analysis`，本地服务与业务代码位于 `modules/module-3`。Portal 仍通过 `/template` 打开默认端口 3003 的独立页面；页面通过 `/api/module3` 访问后端。
 
-| 文件                            | 作用                                                                                                                                                           |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.env.example`                  | `VITE_DEV_PORT=3003` 和 `VITE_BID_TEMPLATE_ANALYSIS_API_BASE` 占位变量。                                                                                       |
-| `src/pages/index.vue`           | 投标模板分析首页骨架。                                                                                                                                         |
-| `src/pages/analysis-detail.vue` | 模板分析详情占位页，读取 `/analyses/:analysisId` 参数。                                                                                                        |
-| `src/router/index.ts`           | 路由 `/`、`/analyses`、`/analyses/:analysisId` 和未知路由重定向。                                                                                              |
-| `src/api/index.ts`              | 定义模板分析查询、摘要和详情类型；提供 `listTemplateAnalyses(query)`、`getTemplateAnalysis(analysisId)`、`analyzeTemplate(fileName)`。当前返回本地分析假数据。 |
+| 功能 | 当前第一版 |
+| ---- | ---------- |
+| 3.1 企业资料库 | 上传并解析企业材料，按公司、人员、业绩、技术、商务和信用分类，保留原件来源；支持 DOCX 图片 OCR。 |
+| 3.2.1 招标拆解 | 从本项目招标 PDF 提取资格、评分和否决条款，显示页码与原文；将评分细则整理为 3.3 的依据。 |
+| 3.2.3 符合性检查 | 用本项目要求对照企业材料，显示证据、缺项与待核事项；检查确认后进入组稿。 |
+| 3.2.2 组稿 | 生成可修改的预稿，审核后生成 Word 初稿；技术章节可选 AI 辅助。 |
+| 3.2.4 三版本 | 从初稿生成标准、精简和竞标版本并对比差异。 |
+| 3.3 模拟评审 | 根据本项目提取的技术评分细则评估本方初稿；不解析竞争对手标书，也不代表正式评标得分。 |
+
+本地启动请运行仓库根目录的 `Start-Module3-Web.ps1`。首次运行需按 [`modules/module-3/README.md`](modules/module-3/README.md) 安装 Python 依赖并配置模型连接。API Key、企业原件、数据库和运行结果只保存在本机，不提交到仓库。
 
 ## 8. 投标结果分析模块
 
@@ -198,7 +199,7 @@ VITE_NATIONAL_PROJECT_MAP_URL=http://localhost:3011
 
 ## 11. 启动和检查
 
-在 `E:\AIQuote\frontend` 执行：
+在本仓库根目录执行：
 
 ```powershell
 npm install
@@ -217,6 +218,9 @@ npm run dev:map
 npm run dev:ai
 npm run dev:template
 npm run dev:result
+
+# 模块 3 的 Portal、网页和本地 Python API 一起启动
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Start-Module3-Web.ps1
 ```
 
 打开：
@@ -233,7 +237,7 @@ npm run lint:check
 npm --workspace @aiquote/portal run build
 ```
 
-如果 3000 页面空白，先确认启动命令是在 `E:\AIQuote\frontend` 执行的，并关闭旧的 Node/Vite/Quasar 进程；不要用普通静态服务器或直接双击 `apps/portal/index.html`，因为其中的 `quasar:entry-point` 需要由 Quasar CLI 处理。Portal 页面需要四个模块服务时，还要同时启动对应的模块端口。
+如果 3000 页面空白，先确认在仓库根目录执行启动命令，并关闭旧的 Node/Vite/Quasar 进程；不要直接双击 `apps/portal/index.html`，因为其中的 `quasar:entry-point` 需要由 Quasar CLI 处理。Portal 页面需要其他模块时，还要启动对应的模块服务。
 
 ## 12. 不应手工修改或提交的目录
 
@@ -246,4 +250,4 @@ npm --workspace @aiquote/portal run build
 | 各 workspace 下的 `.quasar/` | Quasar CLI 生成的临时入口、类型声明和构建缓存。                                                                                         |
 | 根目录遗留的空 `src/` 子目录 | 旧版单体前端迁移后留下的空目录，不参与当前 monorepo 构建；其中 `src/boot/.gitkeep` 只是保留目录的占位文件。新代码应放入对应 workspace。 |
 
-不要把 `.env`、真实后端地址、构建产物或 `node_modules` 提交到版本库。
+不要提交 `.env`、模型密钥、模块 3 上传原件、资料库、运行结果或构建产物。
