@@ -9,3 +9,10 @@
 **/node_modules/
 **/.quasar/
 **/dist/
+local_module3_runs/
+local_module3_catalog/
+module3.local.ps1
+modules/module-3/runtime/03_AGENT/local_service_document_01/local_data_config_01/local_model_connection_01.json
+**/__pycache__/
+**/*.pyc
+**/.venv/
