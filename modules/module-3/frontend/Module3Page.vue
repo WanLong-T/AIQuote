@@ -24,7 +24,6 @@
     <section class="tech-panel intelligence-panel">
       <div class="panel-heading">
         <h2 class="panel-title"><q-icon name="radar" />实时结果情报</h2>
-        <span class="panel-meta">独立数据源 · 不读取模块1</span>
       </div>
       <div class="intelligence-toolbar">
         <div class="source-state">
@@ -53,8 +52,61 @@
         <span>已纳入 <b>{{ intelligence.counts.confirmed || 0 }}</b></span>
         <span>已忽略 <b>{{ intelligence.counts.ignored || 0 }}</b></span>
       </div>
+      <div class="agent-chat">
+        <div class="chat-heading">
+          <div><q-icon name="smart_toy" /><b>AI 投标情报助手</b></div>
+          <span>基于已采集公告回答，并附原文证据</span>
+        </div>
+        <div ref="chatBody" class="chat-body">
+          <div v-if="!chatMessages.length" class="chat-welcome">
+            <q-icon name="forum" />
+            <b>可以直接问我</b>
+            <button @click="useQuestion('我想查询某某项目的中标结果')">查询某项目中标结果</button>
+            <button @click="useQuestion('分析最近中标项目中主要竞争对手的表现和报价规律')">分析竞争对手</button>
+            <button @click="useQuestion('总结最近江苏工程项目的中标趋势并给出投标建议')">总结中标趋势</button>
+          </div>
+          <div v-for="(item, index) in chatMessages" :key="index" class="chat-message" :class="item.role">
+            <span>{{ item.role === 'user' ? '我' : 'AI' }}</span>
+            <div>
+              <p>{{ item.content }}</p>
+              <div v-if="item.evidence?.length" class="chat-evidence">
+                <a
+                  v-for="evidence in item.evidence"
+                  :key="evidence.id"
+                  :href="evidence.source_url"
+                  target="_blank"
+                  rel="noreferrer"
+                  >{{ evidence.title }}</a
+                >
+              </div>
+            </div>
+          </div>
+          <div v-if="chatting" class="chat-message assistant"><span>AI</span><div><p>正在检索公告并分析…</p></div></div>
+        </div>
+        <div class="chat-input">
+          <textarea
+            v-model="chatQuestion"
+            placeholder="例如：查询东台沿海经济区污水管道项目的中标结果，并分析主要竞争对手"
+            @keydown.ctrl.enter.prevent="askIntelligence"
+          ></textarea>
+          <button class="primary" :disabled="chatting || !chatQuestion.trim()" @click="askIntelligence">
+            <q-icon name="send" />发送
+          </button>
+        </div>
+      </div>
+      <div class="feed-toolbar">
+        <b>公告情报库</b>
+        <input v-model="listKeyword" placeholder="筛选项目、地区或公告内容" @keyup.enter="applyNoticeFilter" />
+        <select v-model="listStatus" @change="applyNoticeFilter">
+          <option value="all">全部状态</option>
+          <option value="new">待确认</option>
+          <option value="confirmed">已纳入</option>
+          <option value="ignored">已忽略</option>
+        </select>
+        <button @click="applyNoticeFilter"><q-icon name="search" />筛选</button>
+      </div>
       <div class="notice-feed">
-        <article v-for="item in intelligence.notices.slice(0, 8)" :key="item.id">
+        <article v-for="item in intelligence.notices" :key="item.id">
           <div>
             <span class="notice-tag">{{ item.notice_type === 'candidate' ? '候选人公示' : '中标结果' }}</span>
             <b>{{ item.title }}</b>
@@ -71,6 +123,12 @@
           </div>
         </article>
         <div v-if="!intelligence.notices.length" class="empty">点击“立即扫描”获取最新公开结果</div>
+      </div>
+      <div v-if="intelligence.pagination.total" class="feed-pagination">
+        <span>共 {{ intelligence.pagination.total }} 条</span>
+        <button :disabled="intelligence.pagination.page <= 1" @click="changeNoticePage(-1)">上一页</button>
+        <b>第 {{ intelligence.pagination.page }} / {{ intelligence.pagination.pages }} 页</b>
+        <button :disabled="intelligence.pagination.page >= intelligence.pagination.pages" @click="changeNoticePage(1)">下一页</button>
       </div>
     </section>
     <div class="workspace-grid">
@@ -469,7 +527,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, reactive, ref } from 'vue';
+import { computed, defineComponent, h, nextTick, onMounted, reactive, ref } from 'vue';
 const PanelTitle = defineComponent({
   props: { icon: String, title: String, action: String },
   emits: ['action'],
@@ -541,13 +599,25 @@ const activeTab = ref('bids'),
   scanning = ref(false),
   scanDays = ref(3),
   scanKeyword = ref(''),
+  listKeyword = ref(''),
+  listStatus = ref('all'),
+  noticePage = ref(1),
+  chatQuestion = ref(''),
+  chatting = ref(false),
+  chatBody = ref<HTMLElement | null>(null),
   message = ref(''),
   messageType = ref('success'),
   cases = ref<any[]>([]),
   versions = ref<any[]>([]),
   knowledgeRequests = ref<any[]>([]),
   reviewer = ref('');
-const intelligence = reactive<any>({ source: null, counts: {}, notices: [] });
+const intelligence = reactive<any>({
+  source: null,
+  counts: {},
+  notices: [],
+  pagination: { page: 1, pageSize: 8, total: 0, pages: 1 },
+});
+const chatMessages = ref<any[]>([]);
 let serial = 1;
 const id = () => serial++;
 const blankBid = (name = ''): Bid => ({
@@ -768,12 +838,70 @@ async function refresh() {
   cases.value = b.data || [];
 }
 async function loadIntelligence() {
-  const response = await fetch('/api/results/intelligence/status');
+  const query = new URLSearchParams({
+    page: String(noticePage.value),
+    pageSize: '8',
+    keyword: listKeyword.value,
+    status: listStatus.value,
+  });
+  const response = await fetch(`/api/results/intelligence/status?${query}`);
   const body = await response.json();
   if (!response.ok) throw Error(body.message || '读取实时情报失败');
   intelligence.source = body.sources?.[0] || null;
   intelligence.counts = body.counts || {};
   intelligence.notices = body.notices || [];
+  intelligence.pagination = body.pagination || intelligence.pagination;
+}
+function applyNoticeFilter() {
+  noticePage.value = 1;
+  loadIntelligence().catch((error) =>
+    notify(error instanceof Error ? error.message : '筛选失败', 'error'),
+  );
+}
+function changeNoticePage(step: number) {
+  noticePage.value = Math.min(
+    intelligence.pagination.pages,
+    Math.max(1, noticePage.value + step),
+  );
+  loadIntelligence().catch((error) =>
+    notify(error instanceof Error ? error.message : '翻页失败', 'error'),
+  );
+}
+function useQuestion(question: string) {
+  chatQuestion.value = question;
+}
+async function askIntelligence() {
+  const question = chatQuestion.value.trim();
+  if (!question || chatting.value) return;
+  chatMessages.value.push({ role: 'user', content: question });
+  chatQuestion.value = '';
+  chatting.value = true;
+  await nextTick();
+  chatBody.value?.scrollTo({ top: chatBody.value.scrollHeight, behavior: 'smooth' });
+  try {
+    const response = await fetch('/api/results/intelligence/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw Error(body.message || 'AI分析失败');
+    chatMessages.value.push({
+      role: 'assistant',
+      content: body.answer,
+      evidence: body.evidence || [],
+      model: body.model,
+    });
+  } catch (error) {
+    chatMessages.value.push({
+      role: 'assistant',
+      content: `暂时无法完成分析：${error instanceof Error ? error.message : 'AI调用失败'}`,
+    });
+  } finally {
+    chatting.value = false;
+    await nextTick();
+    chatBody.value?.scrollTo({ top: chatBody.value.scrollHeight, behavior: 'smooth' });
+  }
 }
 async function scanNotices() {
   scanning.value = true;
@@ -1036,6 +1164,160 @@ onMounted(() => {
 .intelligence-summary b {
   margin-left: 4px;
   color: #5fd6f7;
+}
+.agent-chat {
+  margin: 0 16px 16px;
+  overflow: hidden;
+  background: #061b3b;
+  border: 1px solid #26709c;
+  border-radius: 6px;
+}
+.chat-heading {
+  display: flex;
+  justify-content: space-between;
+  padding: 11px 14px;
+  color: #dff5ff;
+  background: linear-gradient(90deg, #0b3d70, #092956);
+  border-bottom: 1px solid #205b87;
+}
+.chat-heading > div {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.chat-heading span {
+  color: #769fbd;
+  font-size: 10px;
+}
+.chat-body {
+  display: grid;
+  max-height: 390px;
+  min-height: 190px;
+  gap: 12px;
+  padding: 16px;
+  overflow: auto;
+}
+.chat-welcome {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-content: center;
+  justify-content: center;
+  color: #7ba8c5;
+}
+.chat-welcome > .q-icon {
+  width: 100%;
+  color: #58d5fa;
+  text-align: center;
+  font-size: 32px;
+}
+.chat-welcome b {
+  width: 100%;
+  color: #dff5ff;
+  text-align: center;
+}
+.chat-welcome button,
+.feed-toolbar button,
+.feed-pagination button {
+  padding: 7px 10px;
+  color: #8edfff;
+  background: #0a315d;
+  border: 1px solid #286c98;
+  cursor: pointer;
+}
+.chat-message {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+}
+.chat-message > span {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  color: #061b3b;
+  background: #62dafa;
+  border-radius: 50%;
+  font-weight: 700;
+}
+.chat-message.user {
+  grid-template-columns: minmax(0, 1fr) 30px;
+}
+.chat-message.user > span {
+  grid-column: 2;
+  grid-row: 1;
+  color: #eaf8ff;
+  background: #3278c9;
+}
+.chat-message.user > div {
+  justify-self: end;
+  background: #0c447b;
+}
+.chat-message > div {
+  max-width: 86%;
+  padding: 10px 12px;
+  color: #cde7f7;
+  white-space: pre-wrap;
+  background: #092953;
+  border: 1px solid #1e557e;
+  border-radius: 5px;
+}
+.chat-message p {
+  margin: 0;
+  line-height: 1.7;
+}
+.chat-evidence {
+  display: grid;
+  gap: 5px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #245b81;
+}
+.chat-evidence a {
+  color: #61d9fb;
+  font-size: 10px;
+}
+.chat-input {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  padding: 12px;
+  background: #071f45;
+  border-top: 1px solid #205b87;
+}
+.chat-input textarea {
+  min-height: 54px;
+  resize: vertical;
+}
+.chat-input button {
+  height: 54px;
+}
+.feed-toolbar {
+  display: grid;
+  grid-template-columns: 1fr 300px 130px auto;
+  gap: 8px;
+  align-items: center;
+  padding: 0 16px 10px;
+}
+.feed-toolbar b {
+  color: #dff5ff;
+}
+.feed-toolbar input,
+.feed-toolbar select {
+  height: 32px;
+}
+.feed-pagination {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 16px 16px;
+  color: #789fbc;
+}
+.feed-pagination button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 .notice-feed {
   display: grid;
@@ -1434,6 +1716,16 @@ textarea {
 }
 @media (max-width: 700px) {
   .intelligence-toolbar {
+    grid-template-columns: 1fr;
+  }
+  .feed-toolbar {
+    grid-template-columns: 1fr;
+  }
+  .chat-heading {
+    display: grid;
+    gap: 4px;
+  }
+  .chat-input {
     grid-template-columns: 1fr;
   }
   .form-grid,
