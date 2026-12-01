@@ -307,6 +307,47 @@ async function ensureDatabaseSchema() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
   await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS bid_intelligence_sources (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      source_name VARCHAR(200) NOT NULL,
+      base_url VARCHAR(500) NOT NULL,
+      enabled TINYINT(1) NOT NULL DEFAULT 1,
+      last_checked_at DATETIME NULL,
+      last_success_at DATETIME NULL,
+      last_error TEXT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_bid_intelligence_source (base_url)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await dbPool.query(`
+    INSERT IGNORE INTO bid_intelligence_sources (source_name, base_url)
+    VALUES ('江苏省公共资源交易平台', 'https://jsggzy.jszwfw.gov.cn/')
+  `);
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS bid_intelligence_notices (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      source_id BIGINT NOT NULL,
+      external_id VARCHAR(200) NOT NULL,
+      notice_type ENUM('candidate','result','other') NOT NULL DEFAULT 'other',
+      title VARCHAR(500) NOT NULL,
+      region VARCHAR(100) NOT NULL DEFAULT '',
+      source_url VARCHAR(1000) NOT NULL,
+      published_at DATETIME NULL,
+      content_excerpt TEXT NULL,
+      raw_payload JSON NOT NULL,
+      review_status ENUM('new','confirmed','ignored') NOT NULL DEFAULT 'new',
+      discovered_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      reviewed_at DATETIME NULL,
+      reviewed_by VARCHAR(100) NULL,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_bid_intelligence_notice (source_id, external_id),
+      INDEX idx_bid_intelligence_queue (review_status, published_at),
+      CONSTRAINT fk_bid_intelligence_source FOREIGN KEY (source_id) REFERENCES bid_intelligence_sources(id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await dbPool.query(`
     CREATE TABLE IF NOT EXISTS cost_estimate_cases (
       id BIGINT NOT NULL AUTO_INCREMENT,
       project_name VARCHAR(300) NOT NULL,
@@ -685,6 +726,81 @@ function resultCaseForUi(row) {
   };
 }
 
+const jiangsuTradeSearchUrl =
+  'https://jsggzy.jszwfw.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew';
+const jiangsuTradeBaseUrl = 'https://jsggzy.jszwfw.gov.cn';
+
+function localDateTime(date) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+async function scanJiangsuBidNotices({ days = 3, keyword = '' } = {}) {
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(start.getDate() - Math.min(Math.max(Number(days) || 3, 1), 30));
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+  const payload = {
+    token: '',
+    pn: 0,
+    rn: '10',
+    sdt: '',
+    edt: '',
+    wd: String(keyword || '').trim().slice(0, 100),
+    inc_wd: '',
+    exc_wd: '',
+    fields: 'title;zhuanzainew;categorynum;zhuanzai;webdate',
+    cnum: '001',
+    sort: '{"infodatepx":"0"}',
+    ssort: 'title',
+    cl: 200,
+    terminal: '',
+    condition: null,
+    time: [
+      {
+        fieldName: 'infodatepx',
+        startTime: localDateTime(start),
+        endTime: localDateTime(end),
+      },
+    ],
+    highlights: 'title',
+    statistics: null,
+    unionCondition: [
+      { fieldName: 'categorynum', isLike: true, likeType: 2, equal: '003001007' },
+      { fieldName: 'categorynum', isLike: true, likeType: 2, equal: '003001008' },
+    ],
+    opCondition: null,
+    opType: 0,
+    accuracy: '',
+    noParticiple: '1',
+    searchRange: null,
+    isBusiness: '1',
+  };
+  const requestPage = async (pn) => {
+    const apiResponse = await fetch(jiangsuTradeSearchUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, pn }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!apiResponse.ok) throw new Error(`江苏交易平台返回 HTTP ${apiResponse.status}`);
+    return apiResponse.json();
+  };
+  const data = await requestPage(0);
+  const total = Number(data?.result?.totalcount || 0);
+  const records = Array.isArray(data?.result?.records) ? [...data.result.records] : [];
+  for (let offset = 10; offset < Math.min(total, 100); offset += 10) {
+    const page = await requestPage(offset);
+    if (!Array.isArray(page?.result?.records) || !page.result.records.length) break;
+    records.push(...page.result.records);
+  }
+  return {
+    records,
+    total,
+  };
+}
+
 function trackingLogForUi(row) {
   return {
     id: Number(row.id),
@@ -819,6 +935,115 @@ async function handleApi(request, urlPath, response) {
         'Access-Control-Allow-Headers': 'Content-Type, Accept',
       });
       response.end();
+      return true;
+    }
+    if (urlPath === '/api/results/intelligence/status' && request.method === 'GET') {
+      const [sources] = await dbPool.query(
+        'SELECT * FROM bid_intelligence_sources ORDER BY id',
+      );
+      const [counts] = await dbPool.query(`
+        SELECT review_status, COUNT(*) AS count
+        FROM bid_intelligence_notices GROUP BY review_status
+      `);
+      const [notices] = await dbPool.query(`
+        SELECT id, notice_type, title, region, source_url, published_at,
+          content_excerpt, review_status, discovered_at
+        FROM bid_intelligence_notices
+        ORDER BY published_at DESC, id DESC LIMIT 50
+      `);
+      sendJson(response, 200, {
+        sources,
+        counts: Object.fromEntries(counts.map((row) => [row.review_status, Number(row.count)])),
+        notices,
+      });
+      return true;
+    }
+    if (urlPath === '/api/results/intelligence/scan' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const [[source]] = await dbPool.query(
+        'SELECT * FROM bid_intelligence_sources WHERE enabled = 1 ORDER BY id LIMIT 1',
+      );
+      if (!source) {
+        sendJson(response, 409, { message: '没有启用的投标结果数据源' });
+        return true;
+      }
+      await dbPool.query(
+        'UPDATE bid_intelligence_sources SET last_checked_at = NOW(), last_error = NULL WHERE id = ?',
+        [source.id],
+      );
+      try {
+        const scan = await scanJiangsuBidNotices(body);
+        let added = 0;
+        for (const record of scan.records) {
+          const externalId = String(record.infoid || record.id || record.linkurl || '').slice(0, 200);
+          if (!externalId) continue;
+          const type =
+            record.categorynum === '003001007'
+              ? 'candidate'
+              : record.categorynum === '003001008'
+                ? 'result'
+                : 'other';
+          const sourceUrl = String(record.linkurl || '').startsWith('http')
+            ? record.linkurl
+            : `${jiangsuTradeBaseUrl}${record.linkurl || ''}`;
+          const [insert] = await dbPool.query(
+            `INSERT IGNORE INTO bid_intelligence_notices
+              (source_id, external_id, notice_type, title, region, source_url,
+               published_at, content_excerpt, raw_payload)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              source.id,
+              externalId,
+              type,
+              String(record.title || record.titlenew || '未命名公告').slice(0, 500),
+              String(record.fieldvalue || record.zhuanzai || '').slice(0, 100),
+              sourceUrl.slice(0, 1000),
+              record.infodatepx || record.infodate || null,
+              String(record.content || '')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 1000),
+              JSON.stringify(record),
+            ],
+          );
+          added += Number(insert.affectedRows || 0);
+        }
+        await dbPool.query(
+          'UPDATE bid_intelligence_sources SET last_success_at = NOW(), last_error = NULL WHERE id = ?',
+          [source.id],
+        );
+        sendJson(response, 200, {
+          message: `扫描完成，发现 ${scan.total} 条，新增 ${added} 条`,
+          total: scan.total,
+          added,
+        });
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : '扫描失败';
+        await dbPool.query(
+          'UPDATE bid_intelligence_sources SET last_error = ? WHERE id = ?',
+          [errorMessage.slice(0, 2000), source.id],
+        );
+        throw error;
+      }
+      return true;
+    }
+    const intelligenceReviewMatch = urlPath.match(
+      /^\/api\/results\/intelligence\/notices\/(\d+)\/review$/,
+    );
+    if (intelligenceReviewMatch && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const status = ['confirmed', 'ignored'].includes(body.status) ? body.status : '';
+      if (!status) {
+        sendJson(response, 400, { message: '无效的审核状态' });
+        return true;
+      }
+      await dbPool.query(
+        `UPDATE bid_intelligence_notices
+         SET review_status = ?, reviewed_at = NOW(), reviewed_by = ? WHERE id = ?`,
+        [status, String(body.operator || '当前用户').slice(0, 100), intelligenceReviewMatch[1]],
+      );
+      sendJson(response, 200, { message: status === 'confirmed' ? '已纳入情报库' : '已忽略' });
       return true;
     }
     if (urlPath === '/api/results/cases' && request.method === 'GET') {

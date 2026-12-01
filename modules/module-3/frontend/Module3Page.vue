@@ -2,9 +2,9 @@
   <q-page class="business-page result-workbench">
     <div class="page-title-row">
       <div>
-        <div class="page-eyebrow">Bid result intelligence</div>
-        <h1 class="page-title">投标结果与复盘分析</h1>
-        <p class="page-description">录入开标事实、评分差距、原因判断、整改行动和知识更新审批</p>
+        <div class="page-eyebrow">Independent bid intelligence agent</div>
+        <h1 class="page-title">投标结果情报与竞争决策智能体</h1>
+        <p class="page-description">独立采集公开结果、确认情报、分析竞争对手并沉淀复盘经验</p>
       </div>
       <div class="header-actions">
         <label class="secondary"
@@ -21,6 +21,58 @@
     <div v-if="message" class="notice" :class="{ error: messageType === 'error' }">
       {{ message }}
     </div>
+    <section class="tech-panel intelligence-panel">
+      <div class="panel-heading">
+        <h2 class="panel-title"><q-icon name="radar" />实时结果情报</h2>
+        <span class="panel-meta">独立数据源 · 不读取模块1</span>
+      </div>
+      <div class="intelligence-toolbar">
+        <div class="source-state">
+          <i :class="{ online: !intelligence.source?.last_error }"></i>
+          <div>
+            <b>{{ intelligence.source?.source_name || '江苏省公共资源交易平台' }}</b>
+            <span>最近成功：{{ intelligence.source?.last_success_at || '尚未扫描' }}</span>
+          </div>
+        </div>
+        <label><span>关键词（可选）</span><input v-model="scanKeyword" placeholder="项目、地区或单位" /></label>
+        <label
+          ><span>扫描范围</span
+          ><select v-model.number="scanDays">
+            <option :value="1">最近1天</option>
+            <option :value="3">最近3天</option>
+            <option :value="7">最近7天</option>
+            <option :value="30">最近30天</option>
+          </select></label
+        >
+        <button class="primary" :disabled="scanning" @click="scanNotices">
+          <q-icon name="sync" />{{ scanning ? '扫描中' : '立即扫描' }}
+        </button>
+      </div>
+      <div class="intelligence-summary">
+        <span>待确认 <b>{{ intelligence.counts.new || 0 }}</b></span>
+        <span>已纳入 <b>{{ intelligence.counts.confirmed || 0 }}</b></span>
+        <span>已忽略 <b>{{ intelligence.counts.ignored || 0 }}</b></span>
+      </div>
+      <div class="notice-feed">
+        <article v-for="item in intelligence.notices.slice(0, 8)" :key="item.id">
+          <div>
+            <span class="notice-tag">{{ item.notice_type === 'candidate' ? '候选人公示' : '中标结果' }}</span>
+            <b>{{ item.title }}</b>
+            <small>{{ item.region || '江苏省' }} · {{ item.published_at }}</small>
+          </div>
+          <p>{{ item.content_excerpt || '等待读取公告详情' }}</p>
+          <div class="notice-actions">
+            <a :href="item.source_url" target="_blank" rel="noreferrer">查看原文</a>
+            <template v-if="item.review_status === 'new'">
+              <button @click="reviewNotice(item.id, 'confirmed')">纳入情报</button>
+              <button class="muted" @click="reviewNotice(item.id, 'ignored')">忽略</button>
+            </template>
+            <span v-else>{{ item.review_status === 'confirmed' ? '已纳入' : '已忽略' }}</span>
+          </div>
+        </article>
+        <div v-if="!intelligence.notices.length" class="empty">点击“立即扫描”获取最新公开结果</div>
+      </div>
+    </section>
     <div class="workspace-grid">
       <aside class="tech-panel case-list">
         <div class="panel-heading">
@@ -486,12 +538,16 @@ const causeCategories = [
 ];
 const activeTab = ref('bids'),
   saving = ref(false),
+  scanning = ref(false),
+  scanDays = ref(3),
+  scanKeyword = ref(''),
   message = ref(''),
   messageType = ref('success'),
   cases = ref<any[]>([]),
   versions = ref<any[]>([]),
   knowledgeRequests = ref<any[]>([]),
   reviewer = ref('');
+const intelligence = reactive<any>({ source: null, counts: {}, notices: [] });
 let serial = 1;
 const id = () => serial++;
 const blankBid = (name = ''): Bid => ({
@@ -711,6 +767,48 @@ async function refresh() {
   if (!r.ok) throw Error(b.message || '读取失败');
   cases.value = b.data || [];
 }
+async function loadIntelligence() {
+  const response = await fetch('/api/results/intelligence/status');
+  const body = await response.json();
+  if (!response.ok) throw Error(body.message || '读取实时情报失败');
+  intelligence.source = body.sources?.[0] || null;
+  intelligence.counts = body.counts || {};
+  intelligence.notices = body.notices || [];
+}
+async function scanNotices() {
+  scanning.value = true;
+  try {
+    const response = await fetch('/api/results/intelligence/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days: scanDays.value, keyword: scanKeyword.value }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw Error(body.message || '扫描失败');
+    await loadIntelligence();
+    notify(body.message);
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '扫描失败', 'error');
+    await loadIntelligence().catch(() => undefined);
+  } finally {
+    scanning.value = false;
+  }
+}
+async function reviewNotice(noticeId: number, status: 'confirmed' | 'ignored') {
+  try {
+    const response = await fetch(`/api/results/intelligence/notices/${noticeId}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, operator: form.operator || '当前用户' }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw Error(body.message || '操作失败');
+    await loadIntelligence();
+    notify(body.message);
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '操作失败', 'error');
+  }
+}
 async function loadCase(caseId: number) {
   try {
     const r = await fetch(`/api/results/cases/${caseId}`),
@@ -833,9 +931,11 @@ async function reviewKnowledge(requestId: number, approved: boolean) {
     notify(e instanceof Error ? e.message : '审核失败', 'error');
   }
 }
-onMounted(() =>
-  refresh().catch((e) => notify(e instanceof Error ? e.message : '数据库不可用', 'error')),
-);
+onMounted(() => {
+  Promise.all([refresh(), loadIntelligence()]).catch((e) =>
+    notify(e instanceof Error ? e.message : '数据库不可用', 'error'),
+  );
+});
 </script>
 
 <style scoped lang="scss">
@@ -884,6 +984,117 @@ onMounted(() =>
   color: #ff9caf;
   background: #4b1830;
   border-color: #8c304c;
+}
+.intelligence-panel {
+  margin-bottom: 14px;
+}
+.intelligence-toolbar {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) 260px 150px auto;
+  gap: 12px;
+  align-items: end;
+  padding: 15px 16px;
+}
+.intelligence-toolbar label {
+  display: grid;
+  gap: 5px;
+}
+.intelligence-toolbar label span,
+.source-state span {
+  color: #799fbd;
+  font-size: 10px;
+}
+.source-state {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.source-state i {
+  width: 9px;
+  height: 9px;
+  background: #ff7f91;
+  border-radius: 50%;
+  box-shadow: 0 0 10px currentcolor;
+}
+.source-state i.online {
+  color: #4ee5ae;
+  background: #4ee5ae;
+}
+.source-state div {
+  display: grid;
+  gap: 4px;
+}
+.source-state b {
+  color: #e6f5ff;
+}
+.intelligence-summary {
+  display: flex;
+  gap: 24px;
+  padding: 0 16px 12px;
+  color: #799fbd;
+}
+.intelligence-summary b {
+  margin-left: 4px;
+  color: #5fd6f7;
+}
+.notice-feed {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 16px 16px;
+}
+.notice-feed article {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 12px;
+  padding: 12px;
+  background: #071f45;
+  border: 1px solid #1b527d;
+}
+.notice-feed article > div:first-child {
+  display: grid;
+  gap: 5px;
+}
+.notice-feed article b {
+  color: #e2f3ff;
+}
+.notice-feed article small {
+  color: #688da9;
+}
+.notice-feed article p {
+  grid-column: 1/-1;
+  max-height: 38px;
+  margin: 0;
+  overflow: hidden;
+  color: #7fa5c1;
+  font-size: 11px;
+  line-height: 19px;
+}
+.notice-tag {
+  width: max-content;
+  padding: 2px 6px;
+  color: #68dcff;
+  background: #0a3c6a;
+  font-size: 10px;
+}
+.notice-actions {
+  display: flex;
+  gap: 6px;
+  align-items: start;
+}
+.notice-actions a,
+.notice-actions button {
+  padding: 5px 8px;
+  color: #7de3ff;
+  white-space: nowrap;
+  text-decoration: none;
+  background: #0a3c6a;
+  border: 1px solid #246b96;
+  cursor: pointer;
+}
+.notice-actions .muted {
+  color: #829eb4;
+  background: transparent;
 }
 .workspace-grid {
   display: grid;
@@ -1202,6 +1413,12 @@ textarea {
   text-align: center;
 }
 @media (max-width: 1100px) {
+  .intelligence-toolbar {
+    grid-template-columns: 1fr 1fr;
+  }
+  .notice-feed {
+    grid-template-columns: 1fr;
+  }
   .workspace-grid {
     grid-template-columns: 1fr;
   }
@@ -1216,6 +1433,9 @@ textarea {
   }
 }
 @media (max-width: 700px) {
+  .intelligence-toolbar {
+    grid-template-columns: 1fr;
+  }
   .form-grid,
   .metrics,
   .card-list {
