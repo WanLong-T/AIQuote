@@ -68,8 +68,14 @@
           <div v-for="(item, index) in chatMessages" :key="index" class="chat-message" :class="item.role">
             <span>{{ item.role === 'user' ? '我' : 'AI' }}</span>
             <div>
-              <p>{{ item.content }}</p>
+              <div
+                v-if="item.role === 'assistant'"
+                class="assistant-content"
+                v-html="renderMarkdown(item.content)"
+              ></div>
+              <p v-else>{{ item.content }}</p>
               <div v-if="item.evidence?.length" class="chat-evidence">
+                <small>参考公告</small>
                 <a
                   v-for="evidence in item.evidence"
                   :key="evidence.id"
@@ -79,9 +85,18 @@
                   >{{ evidence.title }}</a
                 >
               </div>
+              <button
+                v-if="item.role === 'assistant'"
+                class="copy-answer"
+                @click="copyAnswer(item.content)"
+              >
+                <q-icon name="content_copy" />复制
+              </button>
             </div>
           </div>
-          <div v-if="chatting" class="chat-message assistant"><span>AI</span><div><p>正在检索公告并分析…</p></div></div>
+          <div v-if="chatting" class="chat-message assistant">
+            <span>AI</span><div class="thinking"><i></i><i></i><i></i><small>正在检索公告并分析</small></div>
+          </div>
         </div>
         <div class="chat-input">
           <textarea
@@ -89,8 +104,9 @@
             placeholder="例如：查询东台沿海经济区污水管道项目的中标结果，并分析主要竞争对手"
             @keydown.ctrl.enter.prevent="askIntelligence"
           ></textarea>
-          <button class="primary" :disabled="chatting || !chatQuestion.trim()" @click="askIntelligence">
-            <q-icon name="send" />发送
+          <span class="input-hint">Ctrl + Enter 发送</span>
+          <button class="chat-send" :disabled="chatting || !chatQuestion.trim()" @click="askIntelligence">
+            <q-icon name="arrow_upward" />
           </button>
         </div>
       </div>
@@ -879,6 +895,35 @@ function changeNoticePage(step: number) {
 function useQuestion(question: string) {
   chatQuestion.value = question;
 }
+function renderMarkdown(content: string) {
+  const escaped = String(content || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+  return escaped
+    .split(/\r?\n/)
+    .map((line) => {
+      const text = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      if (/^#{1,4}\s+/.test(text))
+        return `<h4>${text.replace(/^#{1,4}\s+/, '')}</h4>`;
+      if (/^\d+[.、]\s*/.test(text))
+        return `<div class="answer-list numbered">${text}</div>`;
+      if (/^[-•]\s+/.test(text))
+        return `<div class="answer-list">${text.replace(/^[-•]\s+/, '')}</div>`;
+      return text.trim() ? `<p>${text}</p>` : '<div class="answer-space"></div>';
+    })
+    .join('');
+}
+async function copyAnswer(content: string) {
+  try {
+    await navigator.clipboard.writeText(content);
+    notify('回答已复制');
+  } catch {
+    notify('复制失败，请手动选择文本', 'error');
+  }
+}
 async function askIntelligence() {
   const question = chatQuestion.value.trim();
   if (!question || chatting.value) return;
@@ -1177,7 +1222,7 @@ onMounted(() => {
 .agent-chat {
   margin: 0 16px 16px;
   overflow: hidden;
-  background: #061b3b;
+  background: #071a37;
   border: 1px solid #26709c;
   border-radius: 6px;
 }
@@ -1199,12 +1244,13 @@ onMounted(() => {
   font-size: 10px;
 }
 .chat-body {
-  display: grid;
+  display: block;
   max-height: 560px;
   min-height: 360px;
-  gap: 12px;
-  padding: 16px;
+  padding: 24px 16px 36px;
   overflow: auto;
+  scrollbar-color: #315b7e transparent;
+  scrollbar-width: thin;
 }
 .chat-welcome {
   display: flex;
@@ -1237,8 +1283,10 @@ onMounted(() => {
 .chat-message {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr);
-  gap: 9px;
+  width: min(100%, 980px);
+  gap: 14px;
   align-items: start;
+  margin: 0 auto 26px;
 }
 .chat-message > span {
   display: grid;
@@ -1261,20 +1309,58 @@ onMounted(() => {
 }
 .chat-message.user > div {
   justify-self: end;
-  background: #0c447b;
+  width: fit-content;
+  max-width: 78%;
+  background: #174b80;
+  border-color: #2a669e;
 }
 .chat-message > div {
-  max-width: 86%;
-  padding: 10px 12px;
+  max-width: 100%;
+  padding: 3px 0;
   color: #cde7f7;
   white-space: pre-wrap;
-  background: #092953;
-  border: 1px solid #1e557e;
+  background: transparent;
+  border: 0;
   border-radius: 5px;
+}
+.chat-message.user > div {
+  padding: 11px 15px;
 }
 .chat-message p {
   margin: 0;
   line-height: 1.7;
+}
+.assistant-content {
+  color: #d5e8f5;
+  font-size: 13px;
+  line-height: 1.8;
+  white-space: normal;
+}
+.assistant-content :deep(p) {
+  margin: 0 0 10px;
+}
+.assistant-content :deep(h4) {
+  margin: 18px 0 8px;
+  color: #f1f9ff;
+  font-size: 14px;
+}
+.assistant-content :deep(strong) {
+  color: #f5fbff;
+  font-weight: 650;
+}
+.assistant-content :deep(.answer-list) {
+  position: relative;
+  margin: 5px 0;
+  padding-left: 18px;
+}
+.assistant-content :deep(.answer-list:not(.numbered)::before) {
+  position: absolute;
+  left: 3px;
+  color: #69d7f7;
+  content: '•';
+}
+.assistant-content :deep(.answer-space) {
+  height: 5px;
 }
 .chat-evidence {
   display: grid;
@@ -1283,6 +1369,10 @@ onMounted(() => {
   padding-top: 8px;
   border-top: 1px solid #245b81;
 }
+.chat-evidence small {
+  color: #769fbd;
+  font-weight: 600;
+}
 .chat-evidence a {
   color: #61d9fb;
   font-size: 10px;
@@ -1290,17 +1380,91 @@ onMounted(() => {
 .chat-input {
   display: grid;
   grid-template-columns: 1fr auto;
+  width: min(calc(100% - 32px), 1000px);
   gap: 10px;
-  padding: 12px;
-  background: #071f45;
-  border-top: 1px solid #205b87;
+  align-items: end;
+  margin: 0 auto 18px;
+  padding: 10px 10px 10px 16px;
+  background: #0b2a50;
+  border: 1px solid #28618d;
+  border-radius: 18px;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 18%);
 }
 .chat-input textarea {
-  min-height: 54px;
+  min-height: 44px;
+  max-height: 150px;
+  padding: 10px 0 3px;
+  background: transparent;
+  border: 0;
+  outline: none;
   resize: vertical;
 }
-.chat-input button {
-  height: 54px;
+.chat-send {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  color: #08213e;
+  background: #73ddfb;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.chat-send:disabled {
+  opacity: 0.35;
+}
+.input-hint {
+  grid-column: 1;
+  color: #557e9c;
+  font-size: 9px;
+}
+.copy-answer {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-top: 8px;
+  padding: 4px 7px;
+  color: #7198b5;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.copy-answer:hover {
+  color: #75ddfb;
+}
+.thinking {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.thinking i {
+  width: 6px;
+  height: 6px;
+  background: #6bdaf9;
+  border-radius: 50%;
+  animation: thinking 1.1s infinite ease-in-out;
+}
+.thinking i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.thinking i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+.thinking small {
+  margin-left: 5px;
+  color: #7298b4;
+}
+@keyframes thinking {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-4px);
+  }
 }
 .feed-toolbar {
   display: grid;
