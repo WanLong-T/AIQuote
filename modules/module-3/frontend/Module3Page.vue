@@ -59,8 +59,9 @@
         </div>
         <div ref="chatBody" class="chat-body">
           <div v-if="!chatMessages.length" class="chat-welcome">
-            <q-icon name="forum" />
-            <b>可以直接问我</b>
+            <div class="robot-logo"><q-icon name="smart_toy" /></div>
+            <b>AI 投标情报助手</b>
+            <p>查询中标结果、分析竞争对手、发现投标趋势</p>
             <button @click="useQuestion('我想查询某某项目的中标结果')">查询某项目中标结果</button>
             <button @click="useQuestion('分析最近中标项目中主要竞争对手的表现和报价规律')">分析竞争对手</button>
             <button @click="useQuestion('总结最近江苏工程项目的中标趋势并给出投标建议')">总结中标趋势</button>
@@ -1220,19 +1221,37 @@ onMounted(() => {
   color: #5fd6f7;
 }
 .agent-chat {
+  position: relative;
   margin: 0 16px 16px;
   overflow: hidden;
-  background: #071a37;
-  border: 1px solid #26709c;
-  border-radius: 6px;
+  background:
+    radial-gradient(circle at 18% 28%, rgb(111 151 244 / 28%), transparent 34%),
+    radial-gradient(circle at 78% 18%, rgb(130 165 242 / 25%), transparent 38%),
+    linear-gradient(180deg, #eef4ff 0%, #f7f9fe 72%, #edf3ff 100%);
+  border: 1px solid #b9c9ec;
+  border-radius: 12px;
+  box-shadow: inset 0 1px rgb(255 255 255 / 85%);
+}
+.agent-chat::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgb(113 143 199 / 7%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(113 143 199 / 7%) 1px, transparent 1px);
+  background-size: 74px 74px;
+  content: '';
 }
 .chat-heading {
+  position: relative;
+  z-index: 1;
   display: flex;
   justify-content: space-between;
   padding: 11px 14px;
-  color: #dff5ff;
-  background: linear-gradient(90deg, #0b3d70, #092956);
-  border-bottom: 1px solid #205b87;
+  color: #263b68;
+  background: rgb(255 255 255 / 55%);
+  border-bottom: 1px solid #c8d5ef;
+  backdrop-filter: blur(10px);
 }
 .chat-heading > div {
   display: flex;
@@ -1240,16 +1259,18 @@ onMounted(() => {
   align-items: center;
 }
 .chat-heading span {
-  color: #769fbd;
+  color: #7787a8;
   font-size: 10px;
 }
 .chat-body {
+  position: relative;
+  z-index: 1;
   display: block;
   max-height: 560px;
   min-height: 360px;
   padding: 24px 16px 36px;
   overflow: auto;
-  scrollbar-color: #315b7e transparent;
+  scrollbar-color: #b2bfda transparent;
   scrollbar-width: thin;
 }
 .chat-welcome {
@@ -1258,17 +1279,34 @@ onMounted(() => {
   gap: 8px;
   align-content: center;
   justify-content: center;
-  color: #7ba8c5;
+  min-height: 330px;
+  color: #586b94;
 }
-.chat-welcome > .q-icon {
-  width: 100%;
-  color: #58d5fa;
-  text-align: center;
-  font-size: 32px;
+.robot-logo {
+  display: grid;
+  width: 92px;
+  height: 92px;
+  margin: 0 calc(50% - 46px) 6px;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(145deg, #6e96f7, #426de2);
+  border: 7px solid rgb(255 255 255 / 70%);
+  border-radius: 28px;
+  box-shadow: 0 18px 45px rgb(70 105 205 / 30%);
+}
+.robot-logo .q-icon {
+  font-size: 54px;
 }
 .chat-welcome b {
   width: 100%;
-  color: #dff5ff;
+  color: #26385f;
+  text-align: center;
+  font-size: 20px;
+}
+.chat-welcome p {
+  width: 100%;
+  margin: -2px 0 12px;
+  color: #7b89a7;
   text-align: center;
 }
 .chat-welcome button,
@@ -1279,6 +1317,19 @@ onMounted(() => {
   background: #0a315d;
   border: 1px solid #286c98;
   cursor: pointer;
+}
+.chat-welcome button {
+  padding: 9px 16px;
+  color: #405c9d;
+  background: rgb(255 255 255 / 68%);
+  border: 1px solid #bdccef;
+  border-radius: 18px;
+  box-shadow: 0 4px 14px rgb(82 112 178 / 8%);
+}
+.chat-welcome button:hover {
+  color: #fff;
+  background: #557ee7;
+  border-color: #557ee7;
 }
 .chat-message {
   display: grid;
@@ -1293,8 +1344,8 @@ onMounted(() => {
   width: 30px;
   height: 30px;
   place-items: center;
-  color: #061b3b;
-  background: #62dafa;
+  color: #fff;
+  background: #557ee7;
   border-radius: 50%;
   font-weight: 700;
 }
@@ -1304,20 +1355,21 @@ onMounted(() => {
 .chat-message.user > span {
   grid-column: 2;
   grid-row: 1;
-  color: #eaf8ff;
-  background: #3278c9;
+  color: #fff;
+  background: #6d88d7;
 }
 .chat-message.user > div {
   justify-self: end;
   width: fit-content;
   max-width: 78%;
-  background: #174b80;
-  border-color: #2a669e;
+  color: #fff;
+  background: #557ee7;
+  border-color: #557ee7;
 }
 .chat-message > div {
   max-width: 100%;
   padding: 3px 0;
-  color: #cde7f7;
+  color: #283b65;
   white-space: pre-wrap;
   background: transparent;
   border: 0;
@@ -1331,7 +1383,7 @@ onMounted(() => {
   line-height: 1.7;
 }
 .assistant-content {
-  color: #d5e8f5;
+  color: #334466;
   font-size: 13px;
   line-height: 1.8;
   white-space: normal;
@@ -1341,11 +1393,11 @@ onMounted(() => {
 }
 .assistant-content :deep(h4) {
   margin: 18px 0 8px;
-  color: #f1f9ff;
+  color: #20335e;
   font-size: 14px;
 }
 .assistant-content :deep(strong) {
-  color: #f5fbff;
+  color: #1d315e;
   font-weight: 650;
 }
 .assistant-content :deep(.answer-list) {
@@ -1356,7 +1408,7 @@ onMounted(() => {
 .assistant-content :deep(.answer-list:not(.numbered)::before) {
   position: absolute;
   left: 3px;
-  color: #69d7f7;
+  color: #557ee7;
   content: '•';
 }
 .assistant-content :deep(.answer-space) {
@@ -1367,17 +1419,19 @@ onMounted(() => {
   gap: 5px;
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px solid #245b81;
+  border-top: 1px solid #cbd5ea;
 }
 .chat-evidence small {
-  color: #769fbd;
+  color: #7382a1;
   font-weight: 600;
 }
 .chat-evidence a {
-  color: #61d9fb;
+  color: #426bd8;
   font-size: 10px;
 }
 .chat-input {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: 1fr auto;
   width: min(calc(100% - 32px), 1000px);
@@ -1385,15 +1439,17 @@ onMounted(() => {
   align-items: end;
   margin: 0 auto 18px;
   padding: 10px 10px 10px 16px;
-  background: #0b2a50;
-  border: 1px solid #28618d;
-  border-radius: 18px;
-  box-shadow: 0 12px 30px rgb(0 0 0 / 18%);
+  background: rgb(255 255 255 / 76%);
+  border: 1px solid #bdcbee;
+  border-radius: 22px;
+  box-shadow: 0 16px 40px rgb(76 106 174 / 18%);
+  backdrop-filter: blur(12px);
 }
 .chat-input textarea {
   min-height: 44px;
   max-height: 150px;
   padding: 10px 0 3px;
+  color: #263a66;
   background: transparent;
   border: 0;
   outline: none;
@@ -1404,8 +1460,8 @@ onMounted(() => {
   width: 38px;
   height: 38px;
   place-items: center;
-  color: #08213e;
-  background: #73ddfb;
+  color: #fff;
+  background: #557ee7;
   border: 0;
   border-radius: 50%;
   cursor: pointer;
@@ -1415,7 +1471,7 @@ onMounted(() => {
 }
 .input-hint {
   grid-column: 1;
-  color: #557e9c;
+  color: #8996b1;
   font-size: 9px;
 }
 .copy-answer {
@@ -1424,13 +1480,13 @@ onMounted(() => {
   align-items: center;
   margin-top: 8px;
   padding: 4px 7px;
-  color: #7198b5;
+  color: #7987a5;
   background: transparent;
   border: 0;
   cursor: pointer;
 }
 .copy-answer:hover {
-  color: #75ddfb;
+  color: #426bd8;
 }
 .thinking {
   display: flex;
@@ -1440,7 +1496,7 @@ onMounted(() => {
 .thinking i {
   width: 6px;
   height: 6px;
-  background: #6bdaf9;
+  background: #557ee7;
   border-radius: 50%;
   animation: thinking 1.1s infinite ease-in-out;
 }
@@ -1452,7 +1508,7 @@ onMounted(() => {
 }
 .thinking small {
   margin-left: 5px;
-  color: #7298b4;
+  color: #72809e;
 }
 @keyframes thinking {
   0%,
