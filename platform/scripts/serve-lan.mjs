@@ -2362,7 +2362,11 @@ async function handleApi(request, urlPath, response) {
 
 const server = createServer(async (request, response) => {
   const urlPath = decodeURIComponent((request.url || '/').split('?')[0]);
-  if (urlPath.startsWith('/api/') && (await handleApi(request, urlPath, response))) return;
+  if (urlPath.startsWith('/api/')) {
+    if (await handleApi(request, urlPath, response)) return;
+    sendJson(response, 404, { message: `接口不存在或后台版本过旧：${urlPath}` });
+    return;
+  }
   const relativePath = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
   let filePath = normalize(join(root, relativePath));
 
