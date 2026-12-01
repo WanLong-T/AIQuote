@@ -44,13 +44,13 @@
           </select></label
         >
         <button class="primary" :disabled="scanning" @click="scanNotices">
-          <q-icon name="sync" />{{ scanning ? '扫描中' : '立即扫描' }}
+          <q-icon name="sync" />{{ scanning ? '同步中' : '同步最新' }}
         </button>
       </div>
       <div class="intelligence-summary">
-        <span>待确认 <b>{{ intelligence.counts.new || 0 }}</b></span>
-        <span>已纳入 <b>{{ intelligence.counts.confirmed || 0 }}</b></span>
-        <span>已忽略 <b>{{ intelligence.counts.ignored || 0 }}</b></span>
+        <span>公告总数 <b>{{ intelligence.summary.total || 0 }}</b></span>
+        <span>今日更新 <b>{{ intelligence.summary.today || 0 }}</b></span>
+        <span><q-icon name="schedule" /> 系统每小时自动同步当天最新公告</span>
       </div>
       <div class="agent-chat">
         <div class="chat-heading">
@@ -114,12 +114,6 @@
       <div class="feed-toolbar">
         <b>中标结果公告数据库</b>
         <input v-model="listKeyword" placeholder="筛选项目、地区或公告内容" @keyup.enter="applyNoticeFilter" />
-        <select v-model="listStatus" @change="applyNoticeFilter">
-          <option value="all">全部状态</option>
-          <option value="new">待确认</option>
-          <option value="confirmed">已纳入</option>
-          <option value="ignored">已忽略</option>
-        </select>
         <button @click="applyNoticeFilter"><q-icon name="search" />筛选</button>
         <div v-if="intelligence.pagination.total" class="inline-pagination">
           <button :disabled="intelligence.pagination.page <= 1" @click="changeNoticePage(-1)">
@@ -144,14 +138,9 @@
           <p>{{ item.content_excerpt || '等待读取公告详情' }}</p>
           <div class="notice-actions">
             <a :href="item.source_url" target="_blank" rel="noreferrer">查看原文</a>
-            <template v-if="item.review_status === 'new'">
-              <button @click="reviewNotice(item.id, 'confirmed')">纳入情报</button>
-              <button class="muted" @click="reviewNotice(item.id, 'ignored')">忽略</button>
-            </template>
-            <span v-else>{{ item.review_status === 'confirmed' ? '已纳入' : '已忽略' }}</span>
           </div>
         </article>
-        <div v-if="!intelligence.notices.length" class="empty">点击“立即扫描”获取最新公开结果</div>
+        <div v-if="!intelligence.notices.length" class="empty">正在等待自动同步最新公开结果</div>
       </div>
       <div v-if="intelligence.pagination.total" class="database-total">
         共 {{ intelligence.pagination.total }} 条公告，每页4条
@@ -626,7 +615,6 @@ const activeTab = ref('bids'),
   scanDays = ref(3),
   scanKeyword = ref(''),
   listKeyword = ref(''),
-  listStatus = ref('all'),
   noticePage = ref(1),
   chatQuestion = ref(''),
   chatting = ref(false),
@@ -639,7 +627,7 @@ const activeTab = ref('bids'),
   reviewer = ref('');
 const intelligence = reactive<any>({
   source: null,
-  counts: {},
+  summary: { total: 0, today: 0 },
   notices: [],
   pagination: { page: 1, pageSize: 4, total: 0, pages: 1 },
 });
@@ -868,13 +856,12 @@ async function loadIntelligence() {
     page: String(noticePage.value),
     pageSize: '4',
     keyword: listKeyword.value,
-    status: listStatus.value,
   });
   const response = await fetch(`/api/results/intelligence/status?${query}`);
   const body = await response.json();
   if (!response.ok) throw Error(body.message || '读取实时情报失败');
   intelligence.source = body.sources?.[0] || null;
-  intelligence.counts = body.counts || {};
+  intelligence.summary = body.summary || intelligence.summary;
   intelligence.notices = body.notices || [];
   intelligence.pagination = body.pagination || intelligence.pagination;
 }
@@ -975,21 +962,6 @@ async function scanNotices() {
     await loadIntelligence().catch(() => undefined);
   } finally {
     scanning.value = false;
-  }
-}
-async function reviewNotice(noticeId: number, status: 'confirmed' | 'ignored') {
-  try {
-    const response = await fetch(`/api/results/intelligence/notices/${noticeId}/review`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, operator: form.operator || '当前用户' }),
-    });
-    const body = await response.json();
-    if (!response.ok) throw Error(body.message || '操作失败');
-    await loadIntelligence();
-    notify(body.message);
-  } catch (error) {
-    notify(error instanceof Error ? error.message : '操作失败', 'error');
   }
 }
 async function loadCase(caseId: number) {
@@ -1524,7 +1496,7 @@ onMounted(() => {
 }
 .feed-toolbar {
   display: grid;
-  grid-template-columns: 1fr 280px 120px auto auto;
+  grid-template-columns: 1fr 320px auto auto;
   gap: 8px;
   align-items: center;
   padding: 0 16px 10px;

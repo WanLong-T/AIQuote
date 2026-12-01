@@ -783,7 +783,11 @@ function localDateTime(date) {
 async function scanJiangsuBidNotices({ days = 3, keyword = '' } = {}) {
   const end = new Date();
   const start = new Date(end);
-  start.setDate(start.getDate() - Math.min(Math.max(Number(days) || 3, 1), 30));
+  const requestedDays = Number(days);
+  const dayRange = Number.isFinite(requestedDays)
+    ? Math.min(Math.max(requestedDays, 0), 30)
+    : 3;
+  start.setDate(start.getDate() - dayRange);
   start.setHours(0, 0, 0, 0);
   end.setHours(23, 59, 59, 999);
   const payload = {
@@ -844,6 +848,90 @@ async function scanJiangsuBidNotices({ days = 3, keyword = '' } = {}) {
     records,
     total,
   };
+}
+
+async function persistJiangsuBidNotices(options = {}) {
+  const [[source]] = await dbPool.query(
+    'SELECT * FROM bid_intelligence_sources WHERE enabled = 1 ORDER BY id LIMIT 1',
+  );
+  if (!source) throw new Error('没有启用的投标结果数据源');
+  await dbPool.query(
+    'UPDATE bid_intelligence_sources SET last_checked_at = NOW(), last_error = NULL WHERE id = ?',
+    [source.id],
+  );
+  try {
+    const scan = await scanJiangsuBidNotices(options);
+    let added = 0;
+    for (const record of scan.records) {
+      const externalId = String(record.infoid || record.id || record.linkurl || '').slice(0, 200);
+      if (!externalId) continue;
+      const type =
+        record.categorynum === '003001007'
+          ? 'candidate'
+          : record.categorynum === '003001008'
+            ? 'result'
+            : 'other';
+      const sourceUrl = String(record.linkurl || '').startsWith('http')
+        ? record.linkurl
+        : `${jiangsuTradeBaseUrl}${record.linkurl || ''}`;
+      const [insert] = await dbPool.query(
+        `INSERT IGNORE INTO bid_intelligence_notices
+          (source_id, external_id, notice_type, title, region, source_url,
+           published_at, content_excerpt, raw_payload, review_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')`,
+        [
+          source.id,
+          externalId,
+          type,
+          String(record.title || record.titlenew || '未命名公告').slice(0, 500),
+          String(record.fieldvalue || record.zhuanzai || '').slice(0, 100),
+          sourceUrl.slice(0, 1000),
+          record.infodatepx || record.infodate || null,
+          String(record.content || '')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 1000),
+          JSON.stringify(record),
+        ],
+      );
+      added += Number(insert.affectedRows || 0);
+    }
+    await dbPool.query(
+      `UPDATE bid_intelligence_notices SET review_status = 'confirmed'
+       WHERE review_status <> 'confirmed'`,
+    );
+    await dbPool.query(
+      'UPDATE bid_intelligence_sources SET last_success_at = NOW(), last_error = NULL WHERE id = ?',
+      [source.id],
+    );
+    return { total: scan.total, added, records: scan.records };
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : '扫描失败';
+    await dbPool.query('UPDATE bid_intelligence_sources SET last_error = ? WHERE id = ?', [
+      errorMessage.slice(0, 2000),
+      source.id,
+    ]);
+    throw error;
+  }
+}
+
+function startBidIntelligenceScheduler() {
+  let running = false;
+  const syncToday = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const result = await persistJiangsuBidNotices({ days: 0 });
+      console.log(`模块4公告自动同步完成：当天 ${result.total} 条，新增 ${result.added} 条`);
+    } catch (error) {
+      console.error('模块4公告自动同步失败：', error instanceof Error ? error.message : error);
+    } finally {
+      running = false;
+    }
+  };
+  setTimeout(syncToday, 1000);
+  setInterval(syncToday, 60 * 60 * 1000);
 }
 
 function trackingLogForUi(row) {
@@ -987,7 +1075,6 @@ async function handleApi(request, urlPath, response) {
       const page = Math.max(1, Number(requestUrl.searchParams.get('page')) || 1);
       const pageSize = Math.min(20, Math.max(4, Number(requestUrl.searchParams.get('pageSize')) || 8));
       const keyword = String(requestUrl.searchParams.get('keyword') || '').trim().slice(0, 100);
-      const reviewStatus = String(requestUrl.searchParams.get('status') || 'all');
       const where = [];
       const params = [];
       if (keyword) {
@@ -995,17 +1082,14 @@ async function handleApi(request, urlPath, response) {
         const like = `%${keyword}%`;
         params.push(like, like, like);
       }
-      if (['new', 'confirmed', 'ignored'].includes(reviewStatus)) {
-        where.push('review_status = ?');
-        params.push(reviewStatus);
-      }
       const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
       const [sources] = await dbPool.query(
         'SELECT * FROM bid_intelligence_sources ORDER BY id',
       );
-      const [counts] = await dbPool.query(`
-        SELECT review_status, COUNT(*) AS count
-        FROM bid_intelligence_notices GROUP BY review_status
+      const [[summary]] = await dbPool.query(`
+        SELECT COUNT(*) AS total,
+          SUM(DATE(published_at) = CURDATE()) AS today
+        FROM bid_intelligence_notices
       `);
       const [[noticeCount]] = await dbPool.query(
         `SELECT COUNT(*) AS total FROM bid_intelligence_notices ${whereSql}`,
@@ -1021,7 +1105,7 @@ async function handleApi(request, urlPath, response) {
       const total = Number(noticeCount.total || 0);
       sendJson(response, 200, {
         sources,
-        counts: Object.fromEntries(counts.map((row) => [row.review_status, Number(row.count)])),
+        summary: { total: Number(summary.total || 0), today: Number(summary.today || 0) },
         notices,
         pagination: { page, pageSize, total, pages: Math.max(1, Math.ceil(total / pageSize)) },
       });
@@ -1046,18 +1130,56 @@ async function handleApi(request, urlPath, response) {
         .slice(0, 6);
       const clauses = terms.map(() => '(title LIKE ? OR content_excerpt LIKE ? OR region LIKE ?)');
       const queryParams = terms.flatMap((term) => [`%${term}%`, `%${term}%`, `%${term}%`]);
-      const [records] = await dbPool.query(
-        `SELECT id, notice_type, title, region, source_url, published_at, content_excerpt
-         FROM bid_intelligence_notices
-         ${clauses.length ? `WHERE ${clauses.join(' OR ')}` : ''}
-         ORDER BY published_at DESC, id DESC LIMIT 20`,
-        queryParams,
-      );
+      const searchLocalNotices = async () => {
+        const [rows] = await dbPool.query(
+          `SELECT id, notice_type, title, region, source_url, published_at, content_excerpt
+           FROM bid_intelligence_notices
+           ${clauses.length ? `WHERE ${clauses.join(' OR ')}` : ''}
+           ORDER BY published_at DESC, id DESC LIMIT 20`,
+          queryParams,
+        );
+        return rows;
+      };
+      let records = await searchLocalNotices();
+      let searchedOnline = false;
+      if (!records.length) {
+        const remoteKeyword = question
+          .replace(/我想|请问|帮我|查询|查找|搜索|分析|一下|有关|关于|的中标结果|中标结果|中标公告|项目/g, '')
+          .replace(/[，。！？、,.!?;；：“”'"（）()]/g, ' ')
+          .trim()
+          .slice(0, 80);
+        if (remoteKeyword.length >= 2) {
+          const remoteSync = await persistJiangsuBidNotices({ days: 30, keyword: remoteKeyword });
+          searchedOnline = true;
+          records = await searchLocalNotices();
+          if (!records.length && remoteSync.records.length) {
+            records = remoteSync.records.slice(0, 20).map((record) => ({
+              id: record.infoid || record.id,
+              notice_type:
+                record.categorynum === '003001007' ? 'candidate' : 'result',
+              title: record.title || record.titlenew,
+              region: record.fieldvalue || record.zhuanzai || '',
+              source_url: String(record.linkurl || '').startsWith('http')
+                ? record.linkurl
+                : `${jiangsuTradeBaseUrl}${record.linkurl || ''}`,
+              published_at: record.infodatepx || record.infodate,
+              content_excerpt: String(record.content || '')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 1000),
+            }));
+          }
+        }
+      }
       if (!records.length) {
         sendJson(response, 200, {
-          answer: '当前情报库中没有检索到与该问题匹配的公告。请先扩大扫描时间范围，或换用项目全称、标段编号、中标单位名称再次查询。',
+          answer: searchedOnline
+            ? '已检索现有公告数据库，并实时查询江苏省公共资源交易网，但仍未找到匹配公告。请尝试提供项目全称、标段编号或中标单位名称。'
+            : '当前公告数据库中没有检索到与该问题匹配的公告。请提供更完整的项目名称、标段编号或单位名称。',
           model: null,
           evidence: [],
+          searchedOnline,
         });
         return true;
       }
@@ -1073,77 +1195,17 @@ async function handleApi(request, urlPath, response) {
           sourceUrl: record.source_url,
         })),
       );
-      sendJson(response, 200, { ...analysis, evidence: records.slice(0, 8) });
+      sendJson(response, 200, { ...analysis, evidence: records.slice(0, 8), searchedOnline });
       return true;
     }
     if (urlPath === '/api/results/intelligence/scan' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const [[source]] = await dbPool.query(
-        'SELECT * FROM bid_intelligence_sources WHERE enabled = 1 ORDER BY id LIMIT 1',
-      );
-      if (!source) {
-        sendJson(response, 409, { message: '没有启用的投标结果数据源' });
-        return true;
-      }
-      await dbPool.query(
-        'UPDATE bid_intelligence_sources SET last_checked_at = NOW(), last_error = NULL WHERE id = ?',
-        [source.id],
-      );
-      try {
-        const scan = await scanJiangsuBidNotices(body);
-        let added = 0;
-        for (const record of scan.records) {
-          const externalId = String(record.infoid || record.id || record.linkurl || '').slice(0, 200);
-          if (!externalId) continue;
-          const type =
-            record.categorynum === '003001007'
-              ? 'candidate'
-              : record.categorynum === '003001008'
-                ? 'result'
-                : 'other';
-          const sourceUrl = String(record.linkurl || '').startsWith('http')
-            ? record.linkurl
-            : `${jiangsuTradeBaseUrl}${record.linkurl || ''}`;
-          const [insert] = await dbPool.query(
-            `INSERT IGNORE INTO bid_intelligence_notices
-              (source_id, external_id, notice_type, title, region, source_url,
-               published_at, content_excerpt, raw_payload)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              source.id,
-              externalId,
-              type,
-              String(record.title || record.titlenew || '未命名公告').slice(0, 500),
-              String(record.fieldvalue || record.zhuanzai || '').slice(0, 100),
-              sourceUrl.slice(0, 1000),
-              record.infodatepx || record.infodate || null,
-              String(record.content || '')
-                .replace(/<[^>]+>/g, ' ')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 1000),
-              JSON.stringify(record),
-            ],
-          );
-          added += Number(insert.affectedRows || 0);
-        }
-        await dbPool.query(
-          'UPDATE bid_intelligence_sources SET last_success_at = NOW(), last_error = NULL WHERE id = ?',
-          [source.id],
-        );
-        sendJson(response, 200, {
-          message: `扫描完成，发现 ${scan.total} 条，新增 ${added} 条`,
-          total: scan.total,
-          added,
-        });
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : '扫描失败';
-        await dbPool.query(
-          'UPDATE bid_intelligence_sources SET last_error = ? WHERE id = ?',
-          [errorMessage.slice(0, 2000), source.id],
-        );
-        throw error;
-      }
+      const scan = await persistJiangsuBidNotices(body);
+      sendJson(response, 200, {
+        message: `同步完成，发现 ${scan.total} 条，新增 ${scan.added} 条`,
+        total: scan.total,
+        added: scan.added,
+      });
       return true;
     }
     const intelligenceReviewMatch = urlPath.match(
@@ -2390,4 +2452,5 @@ const server = createServer(async (request, response) => {
 await ensureDatabaseSchema();
 server.listen(port, host, () => {
   console.log(`工程投标智能决策系统已启动：http://${host}:${port}`);
+  startBidIntelligenceScheduler();
 });
