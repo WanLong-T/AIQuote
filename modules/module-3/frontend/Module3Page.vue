@@ -95,7 +95,7 @@
         </div>
       </div>
       <div class="feed-toolbar">
-        <b>公告情报库</b>
+        <b>中标结果公告数据库</b>
         <input v-model="listKeyword" placeholder="筛选项目、地区或公告内容" @keyup.enter="applyNoticeFilter" />
         <select v-model="listStatus" @change="applyNoticeFilter">
           <option value="all">全部状态</option>
@@ -104,6 +104,18 @@
           <option value="ignored">已忽略</option>
         </select>
         <button @click="applyNoticeFilter"><q-icon name="search" />筛选</button>
+        <div v-if="intelligence.pagination.total" class="inline-pagination">
+          <button :disabled="intelligence.pagination.page <= 1" @click="changeNoticePage(-1)">
+            <q-icon name="chevron_left" />
+          </button>
+          <span>{{ intelligence.pagination.page }} / {{ intelligence.pagination.pages }} 页</span>
+          <button
+            :disabled="intelligence.pagination.page >= intelligence.pagination.pages"
+            @click="changeNoticePage(1)"
+          >
+            <q-icon name="chevron_right" />
+          </button>
+        </div>
       </div>
       <div class="notice-feed">
         <article v-for="item in intelligence.notices" :key="item.id">
@@ -124,11 +136,8 @@
         </article>
         <div v-if="!intelligence.notices.length" class="empty">点击“立即扫描”获取最新公开结果</div>
       </div>
-      <div v-if="intelligence.pagination.total" class="feed-pagination">
-        <span>共 {{ intelligence.pagination.total }} 条</span>
-        <button :disabled="intelligence.pagination.page <= 1" @click="changeNoticePage(-1)">上一页</button>
-        <b>第 {{ intelligence.pagination.page }} / {{ intelligence.pagination.pages }} 页</b>
-        <button :disabled="intelligence.pagination.page >= intelligence.pagination.pages" @click="changeNoticePage(1)">下一页</button>
+      <div v-if="intelligence.pagination.total" class="database-total">
+        共 {{ intelligence.pagination.total }} 条公告，每页4条
       </div>
     </section>
     <div class="workspace-grid">
@@ -615,7 +624,7 @@ const intelligence = reactive<any>({
   source: null,
   counts: {},
   notices: [],
-  pagination: { page: 1, pageSize: 8, total: 0, pages: 1 },
+  pagination: { page: 1, pageSize: 4, total: 0, pages: 1 },
 });
 const chatMessages = ref<any[]>([]);
 let serial = 1;
@@ -840,7 +849,7 @@ async function refresh() {
 async function loadIntelligence() {
   const query = new URLSearchParams({
     page: String(noticePage.value),
-    pageSize: '8',
+    pageSize: '4',
     keyword: listKeyword.value,
     status: listStatus.value,
   });
@@ -1191,8 +1200,8 @@ onMounted(() => {
 }
 .chat-body {
   display: grid;
-  max-height: 390px;
-  min-height: 190px;
+  max-height: 560px;
+  min-height: 360px;
   gap: 12px;
   padding: 16px;
   overflow: auto;
@@ -1295,40 +1304,54 @@ onMounted(() => {
 }
 .feed-toolbar {
   display: grid;
-  grid-template-columns: 1fr 300px 130px auto;
+  grid-template-columns: 1fr 280px 120px auto auto;
   gap: 8px;
   align-items: center;
   padding: 0 16px 10px;
 }
 .feed-toolbar b {
   color: #dff5ff;
+  font-size: 14px;
 }
 .feed-toolbar input,
 .feed-toolbar select {
   height: 32px;
 }
-.feed-pagination {
+.inline-pagination {
   display: flex;
-  gap: 10px;
+  gap: 6px;
   align-items: center;
-  justify-content: flex-end;
-  padding: 0 16px 16px;
   color: #789fbc;
+  white-space: nowrap;
 }
-.feed-pagination button:disabled {
+.inline-pagination button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  place-items: center;
+}
+.inline-pagination button:disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
+.database-total {
+  padding: 0 16px 14px;
+  color: #648ba8;
+  font-size: 10px;
+  text-align: right;
+}
 .notice-feed {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: 1fr;
+  gap: 7px;
   padding: 0 16px 16px;
 }
 .notice-feed article {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(300px, 0.8fr) minmax(320px, 1.2fr) auto;
   gap: 8px 12px;
+  align-items: center;
   padding: 12px;
   background: #071f45;
   border: 1px solid #1b527d;
@@ -1344,7 +1367,7 @@ onMounted(() => {
   color: #688da9;
 }
 .notice-feed article p {
-  grid-column: 1/-1;
+  grid-column: auto;
   max-height: 38px;
   margin: 0;
   overflow: hidden;
@@ -1700,6 +1723,12 @@ textarea {
   }
   .notice-feed {
     grid-template-columns: 1fr;
+  }
+  .notice-feed article {
+    grid-template-columns: 1fr auto;
+  }
+  .notice-feed article p {
+    grid-column: 1/-1;
   }
   .workspace-grid {
     grid-template-columns: 1fr;
