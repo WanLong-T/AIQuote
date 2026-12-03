@@ -548,7 +548,8 @@ async function attachProvincialQuotaCatalog(payload) {
   if (province !== '江苏省' || profession !== '建筑工程') return payload;
   const [datasets] = await quotaDbPool.query(
     `SELECT id, dataset_name, quota_year, profession FROM quota_dataset
-     WHERE province = ? AND profession LIKE ? ORDER BY quota_year DESC, id DESC LIMIT 1`,
+     WHERE province = ? AND profession LIKE ? AND catalog_type = 'quota'
+     ORDER BY quota_year DESC, id DESC LIMIT 1`,
     [province, '%建筑%'],
   );
   if (!datasets.length) return payload;
@@ -1766,7 +1767,8 @@ async function handleApi(request, urlPath, response) {
       const [rows] = await quotaDbPool.query(mode === 'json'
         ? `SELECT d.id, d.province, d.quota_year AS quotaYear,
           d.profession, d.dataset_name AS datasetName, CAST(d.quota_year AS CHAR) AS version,
-          'database' AS sourceType, NULL AS sourceFile, 'active' AS status,
+          d.catalog_type AS catalogType, 'database' AS sourceType,
+          d.source_file AS sourceFile, 'active' AS status,
           d.created_at AS createdAt, d.created_at AS updatedAt,
           COUNT(q.id) AS itemCount,
           COALESCE(SUM(JSON_LENGTH(q.labor)+JSON_LENGTH(q.material)+JSON_LENGTH(q.machine)),0) AS resourceCount
@@ -1774,6 +1776,7 @@ async function handleApi(request, urlPath, response) {
          GROUP BY d.id ORDER BY d.province, d.quota_year DESC, d.profession`
         : `SELECT d.id, d.province, d.quota_year AS quotaYear,
           d.profession, d.dataset_name AS datasetName, d.version,
+          'quota' AS catalogType,
           d.source_type AS sourceType, d.source_file AS sourceFile,
           d.status, d.created_at AS createdAt, d.updated_at AS updatedAt,
           COUNT(DISTINCT q.id) AS itemCount, COUNT(r.id) AS resourceCount
@@ -1813,7 +1816,7 @@ async function handleApi(request, urlPath, response) {
       const offset = (page - 1) * pageSize;
       const [rows] = await quotaDbPool.query(mode === 'json'
         ? `SELECT q.id, q.quota_code AS quotaCode, 0 AS chapterNo,
-          '' AS sectionName, q.project AS projectName, q.project AS workContent,
+          '' AS sectionName, q.project AS projectName, '' AS workContent,
           q.unit, q.project, '' AS specialType,
           JSON_LENGTH(q.labor)+JSON_LENGTH(q.material)+JSON_LENGTH(q.machine) AS resourceCount
          FROM quota_item q WHERE ${where} ORDER BY q.id LIMIT ? OFFSET ?`
@@ -1838,7 +1841,7 @@ async function handleApi(request, urlPath, response) {
       const mode = await quotaSchemaMode();
       const [[item]] = await quotaDbPool.query(mode === 'json'
         ? `SELECT q.id, q.quota_code AS quotaCode, q.project AS projectName,
-          q.unit, q.project AS workContent, q.labor, q.material, q.machine,
+          q.unit, '' AS workContent, q.labor, q.material, q.machine,
           d.province, d.quota_year AS quotaYear, d.profession
          FROM quota_item q INNER JOIN quota_dataset d ON d.id = q.dataset_id WHERE q.id = ?`
         : `SELECT q.id, q.quota_code AS quotaCode, q.project_name AS projectName,
