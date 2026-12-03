@@ -53,19 +53,6 @@ def read_shandong_quota(path: Path) -> list[tuple]:
     return rows
 
 
-def read_shandong_earthwork_quota(path: Path) -> list[tuple]:
-    sheet = load_workbook(path, read_only=True, data_only=True).active
-    rows = []
-    for values in sheet.iter_rows(min_row=2, values_only=True):
-        code, name, unit = text(values[0]), text(values[1]), text(values[3])
-        if not code or not name:
-            continue
-        labour = [] if not text(values[4]) else [{"编码": "", "名称": "综合工日", "单位": "工日", "消耗量": text(values[4])}]
-        machine = [] if text(values[5]) in ("", "-") else [{"编码": "", "名称": text(values[5]), "单位": "台班", "消耗量": text(values[6])}]
-        rows.append((code, unit, name, json.dumps(labour, ensure_ascii=False), "[]", json.dumps(machine, ensure_ascii=False)))
-    return rows
-
-
 def main() -> None:
     load_env()
     connection = pymysql.connect(
@@ -85,7 +72,6 @@ def main() -> None:
         ("山东省", 2013, "矿山工程", "bill", "山东2013矿山工程清单", ROOT / "山东/清单/矿山工程/山东2013清单规范-矿山工程.xlsx", read_bill),
         ("山东省", 2013, "园林绿化工程", "bill", "山东2013园林绿化工程清单", ROOT / "山东/清单/园林绿化工程/山东2013清单规范-园林绿化工程.xlsx", read_bill),
         ("山东省", 2016, "建筑工程", "quota", "山东建筑工程价目表", ROOT / "山东/定额/房屋建筑与装饰工程/建筑工程价目表.xlsx", read_shandong_quota),
-        ("山东省", 2016, "土方工程", "quota", "山东单独土方定额表", ROOT / "山东/定额/房屋建筑与装饰工程/单独土方定额表_修正版.xlsx", read_shandong_earthwork_quota),
     ]
     try:
         with connection.cursor() as cursor:
@@ -96,6 +82,15 @@ def main() -> None:
             if "source_file" not in columns:
                 cursor.execute("ALTER TABLE quota_dataset ADD COLUMN source_file VARCHAR(500) NULL AFTER dataset_name")
             cursor.execute("UPDATE quota_dataset SET catalog_type='quota' WHERE catalog_type IS NULL OR catalog_type=''")
+            cursor.execute(
+                "SELECT id FROM quota_dataset WHERE province=%s AND profession=%s AND catalog_type=%s AND dataset_name=%s",
+                ("山东省", "土方工程", "quota", "山东单独土方定额表"),
+            )
+            obsolete_ids = [row[0] for row in cursor.fetchall()]
+            if obsolete_ids:
+                placeholders = ",".join(["%s"] * len(obsolete_ids))
+                cursor.execute(f"DELETE FROM quota_item WHERE dataset_id IN ({placeholders})", obsolete_ids)
+                cursor.execute(f"DELETE FROM quota_dataset WHERE id IN ({placeholders})", obsolete_ids)
             for province, year, profession, catalog_type, name, path, reader in sources:
                 if not path.exists():
                     raise FileNotFoundError(path)
