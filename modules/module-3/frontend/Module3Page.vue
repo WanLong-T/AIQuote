@@ -55,13 +55,14 @@
       <div class="agent-chat">
         <div class="chat-heading">
           <div><q-icon name="smart_toy" /><b>AI 投标情报助手</b></div>
-          <span>基于已采集公告回答，并附原文证据</span>
+          <span>DeepSeek 通用问答 · 专业工具自动调用 · 业务结论附证据</span>
         </div>
         <div ref="chatBody" class="chat-body">
           <div v-if="!chatMessages.length" class="chat-welcome">
             <div class="robot-logo"><q-icon name="smart_toy" /></div>
-            <b>AI 投标情报助手</b>
-            <p>查询中标结果、分析竞争对手、发现投标趋势</p>
+            <b>DeepSeek 投标决策助手</b>
+            <p>普通问题直接回答，项目、企业和趋势问题自动查询专业数据库</p>
+            <button @click="useQuestion('什么是EPC？它适合哪些工程项目？')">通用工程问答</button>
             <button @click="useQuestion('我想查询某某项目的中标结果')">查询某项目中标结果</button>
             <button @click="useQuestion('分析最近中标项目中主要竞争对手的表现和报价规律')">分析竞争对手</button>
             <button @click="useQuestion('总结最近江苏工程项目的中标趋势并给出投标建议')">总结中标趋势</button>
@@ -75,6 +76,10 @@
                 v-html="renderMarkdown(item.content)"
               ></div>
               <p v-else>{{ item.content }}</p>
+              <div v-if="item.usedTools?.length" class="tool-badges">
+                <small>已调用专业工具</small>
+                <span v-for="tool in item.usedTools" :key="tool">{{ toolLabel(tool) }}</span>
+              </div>
               <div v-if="item.evidence?.length" class="chat-evidence">
                 <small>参考公告</small>
                 <a
@@ -96,13 +101,13 @@
             </div>
           </div>
           <div v-if="chatting" class="chat-message assistant">
-            <span>AI</span><div class="thinking"><i></i><i></i><i></i><small>正在检索公告并分析</small></div>
+            <span>AI</span><div class="thinking"><i></i><i></i><i></i><small>DeepSeek 正在思考，必要时调用专业工具</small></div>
           </div>
         </div>
         <div class="chat-input">
           <textarea
             v-model="chatQuestion"
-            placeholder="例如：查询东台沿海经济区污水管道项目的中标结果，并分析主要竞争对手"
+            placeholder="可以问通用问题，也可以查询项目、企业中标记录、竞争对手和趋势"
             @keydown.ctrl.enter.prevent="askIntelligence"
           ></textarea>
           <span class="input-hint">Ctrl + Enter 发送</span>
@@ -912,9 +917,22 @@ async function copyAnswer(content: string) {
     notify('复制失败，请手动选择文本', 'error');
   }
 }
+function toolLabel(tool: string) {
+  return ({
+    search_tender_project: '项目查询',
+    search_company_bids: '企业中标查询',
+    analyze_competitors: '竞争对手分析',
+    analyze_bid_trends: '中标趋势统计',
+    get_original_notice: '公告原文核验',
+  } as Record<string, string>)[tool] || tool;
+}
 async function askIntelligence() {
   const question = chatQuestion.value.trim();
   if (!question || chatting.value) return;
+  const history = chatMessages.value.slice(-8).map((item) => ({
+    role: item.role,
+    content: item.content,
+  }));
   chatMessages.value.push({ role: 'user', content: question });
   chatQuestion.value = '';
   chatting.value = true;
@@ -924,7 +942,7 @@ async function askIntelligence() {
     const response = await fetch('/api/results/intelligence/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, history }),
     });
     const body = await response.json();
     if (!response.ok) throw Error(body.message || 'AI分析失败');
@@ -932,6 +950,7 @@ async function askIntelligence() {
       role: 'assistant',
       content: body.answer,
       evidence: body.evidence || [],
+      usedTools: body.usedTools || [],
       model: body.model,
     });
   } catch (error) {
@@ -1390,6 +1409,25 @@ onMounted(() => {
 }
 .assistant-content :deep(.answer-space) {
   height: 9px;
+}
+.tool-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+  margin-top: 12px;
+}
+.tool-badges small {
+  color: #7382a1;
+  font-weight: 600;
+}
+.tool-badges span {
+  padding: 4px 9px;
+  color: #315bc8;
+  font-size: 12px;
+  background: #edf2ff;
+  border: 1px solid #c8d5f6;
+  border-radius: 999px;
 }
 .chat-evidence {
   display: grid;
