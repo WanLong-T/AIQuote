@@ -111,12 +111,26 @@ class AIClient:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-            content = payload["choices"][0]["message"]["content"].strip()
-            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.I)
-            return json.loads(content)
+            message = payload["choices"][0]["message"]
+            content = text(message.get("content") or message.get("reasoning_content"))
+            content = re.sub(r"<think>[\s\S]*?</think>", "", content, flags=re.I).strip()
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.I).strip()
+            try:
+                return json.loads(content)
+            except json.JSONDecodeError:
+                # Some compatible models prepend a short explanation even when
+                # JSON mode is requested. Recover the outer JSON object instead
+                # of disabling all remaining matching calls for this task.
+                start, end = content.find("{"), content.rfind("}")
+                if start >= 0 and end > start:
+                    return json.loads(content[start : end + 1])
+                raise
         except Exception as exc:
             self.failures += 1
-            self.enabled = False
+            # A transient or malformed response must not cancel every later
+            # batch. Stop only after three failures in the same task.
+            if self.failures >= 3:
+                self.enabled = False
             message = f"{type(exc).__name__}: {exc}"
             if message not in self.errors:
                 self.errors.append(message[:240])
@@ -827,7 +841,7 @@ def calculate(payload: dict) -> dict:
         # AI may confidently identify the bill item while omitting a quota.
         # Keep the best database candidate as a visible, reviewable fallback so
         # a successful bill match is never presented as a completed quota match.
-        if not selected_quotas and quota_item and quota_score >= 0.35:
+        if not selected_quotas and quota_item and quota_score >= 0.15:
             selected_quotas = [quota_contribution(quota_item, tax_mode)]
             quota_scores = [quota_score]
         prices = sum_quota_contributions(selected_quotas)
