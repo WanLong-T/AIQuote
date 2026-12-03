@@ -55,7 +55,7 @@
       <div class="agent-chat">
         <div class="chat-heading">
           <div><q-icon name="smart_toy" /><b>AI 投标情报助手</b></div>
-          <span>DeepSeek 通用问答 · 专业工具自动调用 · 业务结论附证据</span>
+          <span>通用 AI 对话 · 招投标数据智能检索与分析</span>
         </div>
         <div ref="chatBody" class="chat-body">
           <div v-if="!chatMessages.length" class="chat-welcome">
