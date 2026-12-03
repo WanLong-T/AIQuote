@@ -518,6 +518,19 @@ const dbPool = mysql.createPool({
   dateStrings: true,
 });
 
+// Provincial quota libraries live in a dedicated read-only source database.
+const quotaDbPool = mysql.createPool({
+  host: process.env.QUOTA_DB_HOST || process.env.BIDDING_DB_HOST || '127.0.0.1',
+  port: Number(process.env.QUOTA_DB_PORT || process.env.BIDDING_DB_PORT || 3306),
+  user: process.env.QUOTA_DB_USER || process.env.BIDDING_DB_USER || 'root',
+  password: process.env.QUOTA_DB_PASSWORD || process.env.BIDDING_DB_PASSWORD || '',
+  database: process.env.QUOTA_DB_NAME || 'tender_ai_quota',
+  charset: 'utf8mb4',
+  waitForConnections: true,
+  connectionLimit: 3,
+  dateStrings: true,
+});
+
 const trackingStages = ['线索阶段', '初步对接', '资审报名', '标书编制', '已递交', '已开标'];
 const trackingStageLabels = {
   LEAD: '线索阶段',
@@ -1698,6 +1711,99 @@ async function handleApi(request, urlPath, response) {
         return true;
       }
       sendJson(response, 200, { success: true, status });
+      return true;
+    }
+    if (urlPath === '/api/cost/quota-library/datasets' && request.method === 'GET') {
+      const [rows] = await quotaDbPool.query(
+        `SELECT d.id, d.province, d.quota_year AS quotaYear,
+          d.profession, d.dataset_name AS datasetName, d.version,
+          d.source_type AS sourceType, d.source_file AS sourceFile,
+          d.status, d.created_at AS createdAt, d.updated_at AS updatedAt,
+          COUNT(DISTINCT q.id) AS itemCount, COUNT(r.id) AS resourceCount
+         FROM quota_dataset d
+         LEFT JOIN quota_item q ON q.dataset_id = d.id
+         LEFT JOIN quota_resource r ON r.quota_item_id = q.id
+         GROUP BY d.id
+         ORDER BY d.province, d.quota_year DESC, d.profession`,
+      );
+      sendJson(response, 200, {
+        success: true,
+        data: rows.map((row) => ({ ...row, id: Number(row.id), quotaYear: Number(row.quotaYear), itemCount: Number(row.itemCount), resourceCount: Number(row.resourceCount) })),
+      });
+      return true;
+    }
+    if (urlPath === '/api/cost/quota-library/items' && request.method === 'GET') {
+      const requestUrl = new URL(request.url || urlPath, 'http://localhost');
+      const datasetId = Number(requestUrl.searchParams.get('datasetId'));
+      const page = Math.max(1, Number(requestUrl.searchParams.get('page')) || 1);
+      const pageSize = Math.min(100, Math.max(10, Number(requestUrl.searchParams.get('pageSize')) || 20));
+      const keyword = String(requestUrl.searchParams.get('keyword') || '').trim().slice(0, 100);
+      if (!Number.isInteger(datasetId) || datasetId <= 0) {
+        sendJson(response, 400, { success: false, message: '请选择要查看的省级定额库' });
+        return true;
+      }
+      const filters = ['q.dataset_id = ?'];
+      const values = [datasetId];
+      if (keyword) {
+        filters.push('(q.quota_code LIKE ? OR q.project_name LIKE ? OR q.section_name LIKE ? OR q.work_content LIKE ?)');
+        const like = `%${keyword}%`;
+        values.push(like, like, like, like);
+      }
+      const where = filters.join(' AND ');
+      const [[countRow]] = await quotaDbPool.query(`SELECT COUNT(*) AS total FROM quota_item q WHERE ${where}`, values);
+      const offset = (page - 1) * pageSize;
+      const [rows] = await quotaDbPool.query(
+        `SELECT q.id, q.quota_code AS quotaCode, q.chapter_no AS chapterNo,
+          q.section_name AS sectionName, q.project_name AS projectName,
+          q.work_content AS workContent, q.unit, q.project,
+          q.special_type AS specialType, COUNT(r.id) AS resourceCount
+         FROM quota_item q LEFT JOIN quota_resource r ON r.quota_item_id = q.id
+         WHERE ${where} GROUP BY q.id ORDER BY q.chapter_no, q.quota_code LIMIT ? OFFSET ?`,
+        [...values, pageSize, offset],
+      );
+      const total = Number(countRow.total);
+      sendJson(response, 200, {
+        success: true,
+        data: rows.map((row) => ({ ...row, id: Number(row.id), chapterNo: Number(row.chapterNo), resourceCount: Number(row.resourceCount) })),
+        pagination: { page, pageSize, total, pages: Math.max(1, Math.ceil(total / pageSize)) },
+      });
+      return true;
+    }
+    const quotaResourcesMatch = urlPath.match(/^\/api\/cost\/quota-library\/items\/(\d+)\/resources$/);
+    if (quotaResourcesMatch && request.method === 'GET') {
+      const quotaItemId = Number(quotaResourcesMatch[1]);
+      const [[item]] = await quotaDbPool.query(
+        `SELECT q.id, q.quota_code AS quotaCode, q.project_name AS projectName,
+          q.unit, q.work_content AS workContent, d.province,
+          d.quota_year AS quotaYear, d.profession
+         FROM quota_item q INNER JOIN quota_dataset d ON d.id = q.dataset_id WHERE q.id = ?`,
+        [quotaItemId],
+      );
+      if (!item) {
+        sendJson(response, 404, { success: false, message: '定额记录不存在' });
+        return true;
+      }
+      const [resources] = await quotaDbPool.query(
+        `SELECT id, resource_type AS resourceType, sort_order AS sortOrder,
+          resource_code AS resourceCode, resource_name AS resourceName,
+          unit, consumption_raw AS consumptionRaw, consumption_value AS consumptionValue,
+          consumption_kind AS consumptionKind, is_quota_reference AS isQuotaReference,
+          reference_quota_code AS referenceQuotaCode, reference_multiplier AS referenceMultiplier
+         FROM quota_resource WHERE quota_item_id = ? ORDER BY sort_order, id`,
+        [quotaItemId],
+      );
+      sendJson(response, 200, {
+        success: true,
+        data: {
+          item: { ...item, id: Number(item.id), quotaYear: Number(item.quotaYear) },
+          resources: resources.map((row) => ({
+            ...row, id: Number(row.id), sortOrder: Number(row.sortOrder),
+            consumptionValue: row.consumptionValue == null ? null : Number(row.consumptionValue),
+            isQuotaReference: Boolean(row.isQuotaReference),
+            referenceMultiplier: row.referenceMultiplier == null ? null : Number(row.referenceMultiplier),
+          })),
+        },
+      });
       return true;
     }
     if (urlPath === '/api/cost/analyze' && request.method === 'POST') {

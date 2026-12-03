@@ -7,7 +7,7 @@
         <p class="page-description">大模型智能解析与语义匹配＋定额库确定性计价</p>
       </div>
       <div class="page-title-actions">
-        <button class="status-pill price-library-trigger" type="button" @click="openPriceManager"><q-icon name="price_change" />人材机价格库</button>
+        <button class="status-pill price-library-trigger" type="button" @click="openQuotaLibrary"><q-icon name="library_books" />省级清单与定额库</button>
         <button
           class="status-pill ai-config-trigger"
           :class="{ offline: !aiStatus.enabled }"
@@ -719,35 +719,39 @@
         </footer>
       </section>
     </q-dialog>
-    <q-dialog v-model="showPriceManager">
-      <section class="price-manager-modal">
-        <header><div><span>RESOURCE PRICE LIBRARY</span><h2>人材机价格版本</h2><p>导入价格后先预览校验，提交审核通过后才可用于正式计价。</p></div><button type="button" @click="showPriceManager=false"><q-icon name="close" /></button></header>
-        <div class="price-manager-body">
-          <section class="price-import-panel">
-            <h3>导入新价格版本</h3>
-            <div class="price-form-grid">
-              <label><span>省份</span><input v-model.trim="priceForm.province" required></label><label><span>城市</span><input v-model.trim="priceForm.city" placeholder="可留空"></label>
-              <label><span>价格期</span><input v-model.trim="priceForm.pricePeriod" type="month" required></label><label><span>来源类型</span><select v-model="priceForm.sourceType"><option value="official">官方信息价</option><option value="supplier_quote">供应商询价</option><option value="purchase">公司采购价</option><option value="historical_cost">历史实际成本</option><option value="ai_suggestion">AI建议</option><option value="manual">人工录入</option></select></label>
-              <label><span>税费口径</span><select v-model="priceForm.taxBasis"><option>一般计税</option><option>简易计税</option></select></label><label><span>提交人</span><input v-model.trim="priceForm.createdBy" required></label>
-              <label class="wide"><span>来源及证据</span><input v-model.trim="priceForm.sourceReference" required placeholder="文件名称、信息价期刊、询价单编号或采购记录"></label>
-              <label class="wide price-file"><span>价格文件</span><input type="file" accept=".xlsx,.xlsm,.csv" @change="selectPriceFile"><small>{{ priceFile?.name || '支持xlsx、xlsm、csv；表头至少包含资源名称、单位和单价' }}</small></label>
+    <q-dialog v-model="showQuotaLibrary">
+      <section class="quota-library-modal">
+        <header>
+          <div><span>PROVINCIAL BILL &amp; QUOTA LIBRARY</span><h2>省级清单与定额库</h2><p>查看已导入 MySQL 的省级定额数据、定额子目及对应人材机消耗量。</p></div>
+          <button type="button" @click="showQuotaLibrary=false"><q-icon name="close" /></button>
+        </header>
+        <div class="quota-library-body">
+          <aside class="quota-datasets">
+            <div class="quota-panel-title"><h3>已导入省份</h3><button type="button" @click="loadQuotaDatasets">刷新</button></div>
+            <p v-if="quotaLibraryLoading" class="quota-empty">正在读取数据库…</p>
+            <button v-for="dataset in quotaDatasets" :key="dataset.id" type="button" class="dataset-card" :class="{active:dataset.id===selectedQuotaDatasetId}" @click="selectQuotaDataset(dataset.id)">
+              <strong>{{ dataset.province }} · {{ dataset.quotaYear }}</strong>
+              <span>{{ dataset.profession }}</span><small>{{ dataset.itemCount }} 条定额 · {{ dataset.resourceCount }} 条人材机</small>
+            </button>
+            <p v-if="!quotaLibraryLoading&&!quotaDatasets.length" class="quota-empty">数据库中暂无已导入的省级定额库</p>
+          </aside>
+          <main class="quota-browser">
+            <div class="quota-toolbar">
+              <div><h3>{{ selectedQuotaDataset?.datasetName || '请选择省级定额库' }}</h3><span v-if="selectedQuotaDataset">版本 {{ selectedQuotaDataset.version||selectedQuotaDataset.quotaYear }} · 数据只读</span></div>
+              <form @submit.prevent="searchQuotaItems"><input v-model.trim="quotaKeyword" placeholder="搜索定额编码、项目名称、章节或工作内容"><button type="submit"><q-icon name="search" />查询</button></form>
             </div>
-            <div class="price-import-actions"><button type="button" class="secondary" :disabled="!priceFile||previewingPrices" @click="previewResourcePrices">{{ previewingPrices?'正在解析…':'预览价格文件' }}</button><button type="button" class="primary" :disabled="!pricePreview.length||submittingPrices" @click="submitResourcePrices">{{ submittingPrices?'正在提交…':`提交 ${pricePreview.length} 条价格审核` }}</button></div>
-            <p v-if="priceMessage" class="config-message" :class="priceMessageType">{{ priceMessage }}</p>
-            <div v-if="priceWarnings.length" class="price-warnings"><span v-for="warning in priceWarnings" :key="warning">{{ warning }}</span></div>
-            <div v-if="pricePreview.length" class="price-preview"><table><thead><tr><th>编码</th><th>资源名称</th><th>类型</th><th>规格</th><th>单位</th><th>单价</th><th>含税</th></tr></thead><tbody><tr v-for="item in pricePreview.slice(0,100)" :key="item.resourceCode"><td>{{ item.resourceCode }}</td><td>{{ item.resourceName }}</td><td>{{ resourceTypeLabel(item.resourceType) }}</td><td>{{ item.specification||'—' }}</td><td>{{ item.unit }}</td><td>{{ money(item.unitPrice) }}</td><td>{{ item.taxIncluded?'是':'否' }}</td></tr></tbody></table><small v-if="pricePreview.length>100">当前显示前100条，共{{ pricePreview.length }}条</small></div>
-            <div class="consumption-import">
-              <h3>导入定额人材机消耗量</h3><p>用于把审核价格换算为定额单价；缺项和单位冲突会进入人工复核。</p>
-              <div class="price-form-grid"><label><span>定额版本</span><input v-model.trim="consumptionForm.quotaVersion" placeholder="例如：山东2016建筑定额"></label><label><span>来源依据</span><input v-model.trim="consumptionForm.sourceReference" placeholder="定额书、数据库或文件名称"></label><label class="wide price-file"><span>消耗量文件</span><input type="file" accept=".xlsx,.xlsm,.csv" @change="selectConsumptionFile"><small>{{ consumptionFile?.name||'表头需包含定额编码、资源编码、名称、类型、单位、消耗量' }}</small></label></div>
-              <div class="price-import-actions"><button type="button" class="secondary" :disabled="!consumptionFile||previewingConsumptions" @click="previewConsumptions">{{ previewingConsumptions?'正在解析…':'预览消耗量' }}</button><button type="button" class="primary" :disabled="!consumptionPreview.length||submittingConsumptions" @click="submitConsumptions">{{ submittingConsumptions?'正在导入…':`导入 ${consumptionPreview.length} 条消耗量` }}</button></div>
-              <p v-if="consumptionMessage" class="config-message" :class="consumptionMessageType">{{ consumptionMessage }}</p>
-            </div>
-          </section>
-          <section class="price-history-panel">
-            <div class="price-history-heading"><h3>历史价格版本</h3><button type="button" @click="loadPriceVersions">刷新</button></div>
-            <label class="reviewer-field"><span>审核人</span><input v-model.trim="priceReviewer" placeholder="审核操作前必填"></label>
-            <div class="price-version-list"><article v-for="item in priceVersions" :key="item.id"><div><strong>{{ item.province }}{{ item.city?` · ${item.city}`:'' }} · {{ item.pricePeriod }}</strong><span>V{{ item.version }} · {{ sourceTypeLabel(item.sourceType) }} · {{ item.resourceCount }}条</span><small>{{ item.sourceReference }}</small></div><b :class="item.status">{{ statusLabel(item.status) }}</b><div v-if="item.status==='pending'" class="review-actions"><button type="button" class="approve" @click="reviewPriceVersion(item.id,true)">通过</button><button type="button" class="reject" @click="reviewPriceVersion(item.id,false)">驳回</button></div></article><p v-if="!priceVersions.length">暂无价格版本</p></div>
-          </section>
+            <p v-if="quotaLibraryError" class="config-message error">{{ quotaLibraryError }}</p>
+            <div class="quota-table-wrap"><table><thead><tr><th>定额编码</th><th>项目名称</th><th>章节</th><th>单位</th><th>人材机</th><th></th></tr></thead><tbody>
+              <tr v-for="item in quotaItems" :key="item.id" :class="{selected:item.id===selectedQuotaItem?.id}"><td><b>{{ item.quotaCode }}</b></td><td><strong>{{ item.projectName }}</strong><small>{{ item.workContent }}</small></td><td>{{ item.sectionName }}</td><td>{{ item.unit }}</td><td>{{ item.resourceCount }} 项</td><td><button type="button" @click="loadQuotaResources(item)">查看明细</button></td></tr>
+            </tbody></table><p v-if="!quotaItems.length&&!quotaLibraryLoading" class="quota-empty">暂无符合条件的定额记录</p></div>
+            <div class="quota-pagination"><span>共 {{ quotaPagination.total }} 条，第 {{ quotaPagination.page }}/{{ quotaPagination.pages }} 页</span><button type="button" :disabled="quotaPagination.page<=1" @click="changeQuotaPage(-1)">上一页</button><button type="button" :disabled="quotaPagination.page>=quotaPagination.pages" @click="changeQuotaPage(1)">下一页</button></div>
+          </main>
+          <aside class="quota-resource-detail">
+            <h3>人材机消耗量</h3>
+            <template v-if="selectedQuotaItem"><strong>{{ selectedQuotaItem.quotaCode }} {{ selectedQuotaItem.projectName }}</strong><p>{{ selectedQuotaItem.workContent }}</p></template>
+            <div class="resource-list"><article v-for="resource in quotaResources" :key="resource.id"><b>{{ resourceTypeLabel(resource.resourceType) }}</b><div><strong>{{ resource.resourceName }}</strong><span>{{ resource.resourceCode||'无编码' }} · {{ resource.unit }}</span></div><em>{{ resource.consumptionRaw }}</em></article></div>
+            <p v-if="!selectedQuotaItem" class="quota-empty">点击定额记录查看对应的人工、材料和机械消耗量</p>
+          </aside>
         </div>
       </section>
     </q-dialog>
@@ -908,6 +912,19 @@ interface CatalogQuota {
   unitMaterial: number;
   unitMachine: number;
 }
+interface QuotaDataset {
+  id:number;province:string;quotaYear:number;profession:string;datasetName:string;version:string|null;
+  sourceType:string|null;sourceFile:string|null;status:string;itemCount:number;resourceCount:number;
+}
+interface ProvincialQuotaItem {
+  id:number;quotaCode:string;chapterNo:number;sectionName:string;projectName:string;
+  workContent:string;unit:string;project:string;specialType:string;resourceCount:number;
+}
+interface ProvincialQuotaResource {
+  id:number;resourceType:string;sortOrder:number;resourceCode:string|null;resourceName:string;
+  unit:string;consumptionRaw:string;consumptionValue:number|null;consumptionKind:string;
+  isQuotaReference:boolean;referenceQuotaCode:string|null;referenceMultiplier:number|null;
+}
 interface ResourcePriceRow{resourceCode:string;resourceName:string;resourceType:'labour'|'material'|'machine';specification:string;unit:string;unitPrice:number;taxIncluded:boolean;taxRate:number;evidenceReference:string}
 interface ResourcePriceVersion{id:number;province:string;city:string;pricePeriod:string;version:number;sourceType:string;sourceReference:string;taxBasis:string;status:string;resourceCount:number;createdBy:string;createdAt:string}
 interface QuotaConsumptionRow{quotaCode:string;resourceCode:string;resourceName:string;resourceType:'labour'|'material'|'machine';unit:string;consumption:number;sourceReference:string}
@@ -920,7 +937,7 @@ const form = reactive({
   manageRate: 15,
   profitRate: 10,
   taxRate: 9,
-  province: '山东省',
+  province: '江苏省',
 });
 const provinceOptions = [
   '北京市',
@@ -966,7 +983,9 @@ const catalogAvailable = computed(
   () => supportedCatalogs[form.province]?.includes(form.profession) ?? false,
 );
 const catalogHasQuota = computed(
-  () => form.province === '山东省' && form.profession === '建筑工程',
+  () =>
+    form.profession === '建筑工程' &&
+    (form.province === '山东省' || form.province === '江苏省'),
 );
 const catalogStatusText = computed(() =>
   !catalogAvailable.value
@@ -983,6 +1002,11 @@ const selectedFile = ref<File | null>(null),
   errorMessage = ref(''),
   result = ref<CostResult | null>(null);
 const exporting = ref(false);
+const showQuotaLibrary=ref(false),quotaLibraryLoading=ref(false),quotaLibraryError=ref('');
+const quotaDatasets=ref<QuotaDataset[]>([]),selectedQuotaDatasetId=ref(0),quotaKeyword=ref('');
+const quotaItems=ref<ProvincialQuotaItem[]>([]),selectedQuotaItem=ref<ProvincialQuotaItem|null>(null),quotaResources=ref<ProvincialQuotaResource[]>([]);
+const quotaPagination=reactive({page:1,pageSize:20,total:0,pages:1});
+const selectedQuotaDataset=computed(()=>quotaDatasets.value.find(item=>item.id===selectedQuotaDatasetId.value)||null);
 const showPriceManager=ref(false),priceFile=ref<File|null>(null),previewingPrices=ref(false),submittingPrices=ref(false),pricePreview=ref<ResourcePriceRow[]>([]),priceWarnings=ref<string[]>([]),priceVersions=ref<ResourcePriceVersion[]>([]),priceReviewer=ref(''),priceMessage=ref(''),priceMessageType=ref<'success'|'error'|''>('');
 const priceForm=reactive({province:'山东省',city:'',pricePeriod:new Date().toISOString().slice(0,7),sourceType:'official',sourceReference:'',taxBasis:'一般计税',createdBy:''});
 const selectedPriceVersionId=ref(0),quotaVersion=ref(''),repricing=ref(false),repricingMessage=ref(''),repricingMessageType=ref<'success'|'error'|''>('');
@@ -1295,6 +1319,42 @@ function encode(file: File) {
 function resourceTypeLabel(value:string){return ({labour:'人工',material:'材料',machine:'机械'} as Record<string,string>)[value]||value}
 function sourceTypeLabel(value:string){return ({official:'官方信息价',supplier_quote:'供应商询价',purchase:'公司采购价',historical_cost:'历史实际成本',ai_suggestion:'AI建议',manual:'人工录入'} as Record<string,string>)[value]||value}
 function statusLabel(value:string){return ({pending:'待审核',approved:'已通过',rejected:'已驳回'} as Record<string,string>)[value]||value}
+async function openQuotaLibrary(){showQuotaLibrary.value=true;quotaLibraryError.value='';await loadQuotaDatasets()}
+async function loadQuotaDatasets(){
+  quotaLibraryLoading.value=true;quotaLibraryError.value='';
+  try{
+    const response=await fetch('/api/cost/quota-library/datasets');
+    const payload=await response.json() as {success?:boolean;data?:QuotaDataset[];message?:string};
+    if(!response.ok||!payload.success)throw new Error(payload.message||'省级定额库读取失败');
+    quotaDatasets.value=payload.data||[];
+    if(!quotaDatasets.value.some(item=>item.id===selectedQuotaDatasetId.value))selectedQuotaDatasetId.value=quotaDatasets.value[0]?.id||0;
+    if(selectedQuotaDatasetId.value)await loadQuotaItems(1);else{quotaItems.value=[];quotaResources.value=[];selectedQuotaItem.value=null}
+  }catch(error){quotaLibraryError.value=error instanceof Error?error.message:'省级定额库读取失败'}finally{quotaLibraryLoading.value=false}
+}
+async function selectQuotaDataset(id:number){selectedQuotaDatasetId.value=id;quotaKeyword.value='';selectedQuotaItem.value=null;quotaResources.value=[];await loadQuotaItems(1)}
+async function searchQuotaItems(){await loadQuotaItems(1)}
+async function loadQuotaItems(page=quotaPagination.page){
+  if(!selectedQuotaDatasetId.value)return;
+  quotaLibraryLoading.value=true;quotaLibraryError.value='';
+  try{
+    const query=new URLSearchParams({datasetId:String(selectedQuotaDatasetId.value),page:String(page),pageSize:String(quotaPagination.pageSize),keyword:quotaKeyword.value});
+    const response=await fetch(`/api/cost/quota-library/items?${query}`);
+    const payload=await response.json() as {success?:boolean;data?:ProvincialQuotaItem[];pagination?:typeof quotaPagination;message?:string};
+    if(!response.ok||!payload.success)throw new Error(payload.message||'定额记录读取失败');
+    quotaItems.value=payload.data||[];Object.assign(quotaPagination,payload.pagination||{page:1,pageSize:20,total:0,pages:1});
+    selectedQuotaItem.value=null;quotaResources.value=[];
+  }catch(error){quotaLibraryError.value=error instanceof Error?error.message:'定额记录读取失败'}finally{quotaLibraryLoading.value=false}
+}
+async function changeQuotaPage(offset:number){const page=Math.min(quotaPagination.pages,Math.max(1,quotaPagination.page+offset));if(page!==quotaPagination.page)await loadQuotaItems(page)}
+async function loadQuotaResources(item:ProvincialQuotaItem){
+  selectedQuotaItem.value=item;quotaResources.value=[];quotaLibraryError.value='';
+  try{
+    const response=await fetch(`/api/cost/quota-library/items/${item.id}/resources`);
+    const payload=await response.json() as {success?:boolean;data?:{resources:ProvincialQuotaResource[]};message?:string};
+    if(!response.ok||!payload.success)throw new Error(payload.message||'人材机消耗量读取失败');
+    quotaResources.value=payload.data?.resources||[];
+  }catch(error){quotaLibraryError.value=error instanceof Error?error.message:'人材机消耗量读取失败'}
+}
 async function openPriceManager(){priceForm.province=form.province;priceForm.taxBasis=form.taxMode;priceMessage.value='';priceMessageType.value='';showPriceManager.value=true;await loadPriceVersions()}
 function selectPriceFile(event:Event){priceFile.value=(event.target as HTMLInputElement).files?.[0]||null;pricePreview.value=[];priceWarnings.value=[];priceMessage.value=''}
 async function previewResourcePrices(){if(!priceFile.value||previewingPrices.value)return;previewingPrices.value=true;priceMessage.value='';try{const response=await fetch('/api/cost/resource-prices/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fileName:priceFile.value.name,fileBase64:await encode(priceFile.value)})});const payload=await response.json() as {success?:boolean;message?:string;data?:{resources:ResourcePriceRow[];warnings:string[]}};if(!response.ok||!payload.success||!payload.data)throw new Error(payload.message||'价格文件解析失败');pricePreview.value=payload.data.resources;priceWarnings.value=payload.data.warnings||[];priceMessage.value=`已识别 ${pricePreview.value.length} 条资源价格，请核对后提交审核`;priceMessageType.value='success'}catch(error){pricePreview.value=[];priceMessage.value=error instanceof Error?error.message:'价格文件解析失败';priceMessageType.value='error'}finally{previewingPrices.value=false}}
@@ -3553,4 +3613,8 @@ async function saveEstimateVersion() {
   font-size: 9px;
 }
 .page-title-actions{display:flex;align-items:center;gap:10px}.price-library-trigger{color:#8ce5fa;background:rgb(7 61 101/75%);border-color:#237da7}.price-manager-modal{pointer-events:auto;width:min(1500px,96vw);height:min(900px,94vh);overflow:hidden;color:#d7eeff;background:#071d3f;border:1px solid #2874a9;box-shadow:0 25px 90px rgb(0 0 0/65%)}.price-manager-modal>header{display:flex;padding:18px 22px;align-items:flex-start;justify-content:space-between;background:linear-gradient(120deg,#0b3970,#092653);border-bottom:1px solid #1c5685}.price-manager-modal header span{color:#49c9f4;font-size:9px;letter-spacing:2px}.price-manager-modal h2{margin:5px 0;color:#fff;font-size:22px}.price-manager-modal header p{margin:0;color:#89abc5;font-size:11px}.price-manager-modal header button{color:#80a8c7;background:none;border:0;font-size:20px}.price-manager-body{display:grid;height:calc(100% - 91px);grid-template-columns:minmax(0,1.35fr) minmax(360px,.65fr);overflow:hidden}.price-import-panel,.price-history-panel{padding:18px;overflow:auto}.price-import-panel{border-right:1px solid #194a73}.price-manager-modal h3{margin:0 0 14px;color:#dff4ff;font-size:15px}.price-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.price-form-grid label,.reviewer-field{display:grid;gap:5px}.price-form-grid label.wide{grid-column:1/-1}.price-form-grid label>span,.reviewer-field span{color:#91b4ce;font-size:10px}.price-form-grid input,.price-form-grid select,.reviewer-field input{height:36px;padding:0 9px;color:#e3f4ff;background:#061a38;border:1px solid #20547d}.price-file{padding:10px;background:#08254a;border:1px dashed #286c98}.price-file input{padding:6px}.price-file small{color:#6f99b7;font-size:10px}.price-import-actions{display:flex;margin:12px 0;justify-content:flex-end;gap:9px}.price-import-actions button,.price-history-heading button,.review-actions button{height:34px;padding:0 12px;border-radius:3px}.price-import-actions .primary{color:#fff;background:#087fc7;border:1px solid #29b6e7}.price-import-actions .secondary,.price-history-heading button{color:#9bc6df;background:#092b54;border:1px solid #225d88}.price-import-actions button:disabled{opacity:.45}.price-warnings{display:grid;max-height:90px;padding:8px;overflow:auto;gap:3px;color:#ffc56d;background:rgb(126 80 13/15%);font-size:9px}.price-preview{margin-top:12px;overflow:auto;border:1px solid #1b4e77}.price-preview table{width:100%;min-width:760px;border-collapse:collapse}.price-preview th,.price-preview td{padding:8px;text-align:left;border-bottom:1px solid rgb(45 104 151/25%);font-size:10px}.price-preview th{position:sticky;top:0;color:#9dcbe5;background:#0a315f}.price-preview small{display:block;padding:7px;color:#6d96b3}.price-history-heading{display:flex;align-items:center;justify-content:space-between}.reviewer-field{margin-bottom:12px}.price-version-list{display:grid;gap:8px}.price-version-list article{display:grid;padding:11px;grid-template-columns:1fr auto;gap:7px;background:#08254a;border:1px solid #194f79}.price-version-list article>div:first-child{display:grid;gap:4px}.price-version-list strong{font-size:12px}.price-version-list span,.price-version-list small{color:#7da4c1;font-size:9px}.price-version-list b{height:max-content;padding:4px 7px;font-size:9px}.price-version-list b.pending{color:#ffc566;background:rgb(181 108 15/18%)}.price-version-list b.approved{color:#5ce2b8;background:rgb(22 146 108/18%)}.price-version-list b.rejected{color:#ff8298;background:rgb(166 31 63/18%)}.review-actions{display:flex;grid-column:1/-1;justify-content:flex-end;gap:7px}.review-actions .approve{color:#6ae2bd;background:#0b4b42;border:1px solid #258b74}.review-actions .reject{color:#ff9bad;background:#552039;border:1px solid #963755}@media(max-width:900px){.page-title-actions{align-items:flex-end;flex-direction:column}.price-manager-body{grid-template-columns:1fr;overflow:auto}.price-import-panel,.price-history-panel{overflow:visible}.price-import-panel{border-right:0;border-bottom:1px solid #194a73}.price-form-grid{grid-template-columns:1fr}.price-form-grid label.wide{grid-column:auto}}
+.quota-library-modal{pointer-events:auto;width:min(1780px,97vw);height:min(920px,94vh);overflow:hidden;color:#d7eeff;background:#071d3f;border:1px solid #2874a9;box-shadow:0 25px 90px rgb(0 0 0/65%)}
+.quota-library-modal>header{display:flex;padding:18px 22px;align-items:flex-start;justify-content:space-between;background:linear-gradient(120deg,#0b3970,#092653);border-bottom:1px solid #1c5685}.quota-library-modal>header span{color:#49c9f4;font-size:9px;letter-spacing:2px}.quota-library-modal h2{margin:5px 0;color:#fff;font-size:22px}.quota-library-modal>header p{margin:0;color:#89abc5;font-size:11px}.quota-library-modal>header button{color:#80a8c7;background:none;border:0;font-size:20px;cursor:pointer}
+.quota-library-body{display:grid;height:calc(100% - 91px);grid-template-columns:245px minmax(650px,1fr) 360px;overflow:hidden}.quota-datasets,.quota-browser,.quota-resource-detail{padding:16px;overflow:auto}.quota-datasets{border-right:1px solid #194a73}.quota-resource-detail{border-left:1px solid #194a73}.quota-panel-title,.quota-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px}.quota-panel-title h3,.quota-browser h3,.quota-resource-detail h3{margin:0;color:#e6f6ff;font-size:15px}.quota-panel-title button,.quota-toolbar button,.quota-table-wrap button,.quota-pagination button{height:32px;padding:0 11px;color:#9ed8f2;background:#092b54;border:1px solid #27658f;cursor:pointer}.dataset-card{display:grid;width:100%;margin-top:9px;padding:12px;text-align:left;gap:5px;color:#cce9f8;background:#08254a;border:1px solid #194f79;cursor:pointer}.dataset-card.active{background:#0c3d72;border-color:#36b9ea;box-shadow:inset 3px 0 #45d2f4}.dataset-card span,.dataset-card small{color:#7fa8c4;font-size:10px}.quota-toolbar{margin-bottom:12px}.quota-toolbar>div{display:grid;gap:4px}.quota-toolbar>div span{color:#749bb8;font-size:10px}.quota-toolbar form{display:flex;gap:6px}.quota-toolbar input{width:310px;height:34px;padding:0 10px;color:#e2f4ff;background:#061a38;border:1px solid #20547d}.quota-toolbar button{display:flex;align-items:center;gap:4px}.quota-table-wrap{min-height:480px;overflow:auto;border:1px solid #1b4e77}.quota-table-wrap table{width:100%;min-width:820px;border-collapse:collapse}.quota-table-wrap th,.quota-table-wrap td{padding:10px;text-align:left;border-bottom:1px solid rgb(45 104 151/25%);font-size:10px;vertical-align:top}.quota-table-wrap th{position:sticky;top:0;z-index:1;color:#9dcbe5;background:#0a315f}.quota-table-wrap tr.selected{background:rgb(24 100 154/22%)}.quota-table-wrap td:nth-child(2){min-width:260px}.quota-table-wrap td strong,.quota-table-wrap td small{display:block}.quota-table-wrap td small{max-width:430px;margin-top:5px;overflow:hidden;color:#779bb6;text-overflow:ellipsis;white-space:nowrap}.quota-pagination{display:flex;margin-top:10px;align-items:center;justify-content:flex-end;gap:7px}.quota-pagination span{margin-right:auto;color:#82a9c3;font-size:10px}.quota-pagination button:disabled{cursor:not-allowed;opacity:.35}.quota-resource-detail>strong{display:block;margin-top:14px;color:#e9f7ff}.quota-resource-detail>p{color:#789db7;font-size:10px;line-height:1.7}.resource-list{display:grid;margin-top:12px;gap:7px}.resource-list article{display:grid;padding:9px;grid-template-columns:38px minmax(0,1fr) auto;align-items:center;gap:8px;background:#08254a;border:1px solid #194f79}.resource-list article>b{padding:3px;text-align:center;color:#55d4f3;background:#0a3965;font-size:9px}.resource-list article>div{display:grid;min-width:0;gap:3px}.resource-list article strong{overflow:hidden;color:#d9effa;font-size:10px;text-overflow:ellipsis;white-space:nowrap}.resource-list article span{color:#749ab6;font-size:9px}.resource-list article em{color:#ffd07a;font-size:10px;font-style:normal}.quota-empty{padding:22px 8px;text-align:center;color:#6e94b1;font-size:11px}
+@media(max-width:1200px){.quota-library-body{grid-template-columns:210px 1fr}.quota-resource-detail{display:none}}@media(max-width:760px){.quota-library-body{display:block;overflow:auto}.quota-datasets,.quota-browser{overflow:visible}.quota-toolbar{align-items:stretch;flex-direction:column}.quota-toolbar input{width:100%}}
 </style>

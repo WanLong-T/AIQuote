@@ -25,7 +25,10 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
+    "@amap/amap-jsapi-loader": "^1.0.1",
     "@quasar/extras": "^2.1.0",
+    "echarts": "^6.1.0",
+    "mysql2": "^3.24.6",
     "pinia": "^4.0.2",
     "quasar": "^2.35.2",
     "vue": "^3.5.22",
