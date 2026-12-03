@@ -7,7 +7,7 @@ export default defineRouter(() =>
     routes: [
       { path: '/', component: () => import('../pages/index.vue') },
       { path: '/analyses', component: () => import('../pages/index.vue') },
-      { path: '/analyses/:analysisId', component: () => import('../pages/analysis-detail.vue') },
+      { path: '/analyses/:analysisId', component: () => import('../pages/index.vue') },
       { path: '/:pathMatch(.*)*', redirect: '/' },
     ],
   }),
