@@ -1219,7 +1219,7 @@ onMounted(() => {
   z-index: 1;
   display: flex;
   justify-content: space-between;
-  padding: 11px 14px;
+  padding: 14px 20px;
   color: #263b68;
   background: rgb(255 255 255 / 55%);
   border-bottom: 1px solid #c8d5ef;
@@ -1229,18 +1229,19 @@ onMounted(() => {
   display: flex;
   gap: 7px;
   align-items: center;
+  font-size: 16px;
 }
 .chat-heading span {
   color: #7787a8;
-  font-size: 10px;
+  font-size: 12px;
 }
 .chat-body {
   position: relative;
   z-index: 1;
   display: block;
-  max-height: 560px;
-  min-height: 360px;
-  padding: 24px 16px 36px;
+  max-height: 650px;
+  min-height: 460px;
+  padding: 34px 28px 48px;
   overflow: auto;
   scrollbar-color: #b2bfda transparent;
   scrollbar-width: thin;
@@ -1306,8 +1307,8 @@ onMounted(() => {
 .chat-message {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr);
-  width: min(100%, 980px);
-  gap: 14px;
+  width: min(100%, 1120px);
+  gap: 18px;
   align-items: start;
   margin: 0 auto 26px;
 }
@@ -1337,6 +1338,7 @@ onMounted(() => {
   color: #fff;
   background: #557ee7;
   border-color: #557ee7;
+  font-size: 15px;
 }
 .chat-message > div {
   max-width: 100%;
@@ -1352,21 +1354,24 @@ onMounted(() => {
 }
 .chat-message p {
   margin: 0;
-  line-height: 1.7;
+  line-height: 1.85;
 }
 .assistant-content {
-  color: #334466;
-  font-size: 13px;
-  line-height: 1.8;
+  color: #273858;
+  font-size: 16px;
+  line-height: 1.9;
+  letter-spacing: 0.01em;
   white-space: normal;
 }
 .assistant-content :deep(p) {
-  margin: 0 0 10px;
+  margin: 0 0 15px;
 }
 .assistant-content :deep(h4) {
-  margin: 18px 0 8px;
-  color: #20335e;
-  font-size: 14px;
+  margin: 28px 0 12px;
+  color: #162b55;
+  font-size: 20px;
+  line-height: 1.45;
+  letter-spacing: 0;
 }
 .assistant-content :deep(strong) {
   color: #1d315e;
@@ -1374,8 +1379,8 @@ onMounted(() => {
 }
 .assistant-content :deep(.answer-list) {
   position: relative;
-  margin: 5px 0;
-  padding-left: 18px;
+  margin: 8px 0;
+  padding-left: 22px;
 }
 .assistant-content :deep(.answer-list:not(.numbered)::before) {
   position: absolute;
@@ -1384,7 +1389,7 @@ onMounted(() => {
   content: '•';
 }
 .assistant-content :deep(.answer-space) {
-  height: 5px;
+  height: 9px;
 }
 .chat-evidence {
   display: grid;
@@ -1399,29 +1404,32 @@ onMounted(() => {
 }
 .chat-evidence a {
   color: #426bd8;
-  font-size: 10px;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .chat-input {
   position: relative;
   z-index: 1;
   display: grid;
   grid-template-columns: 1fr auto;
-  width: min(calc(100% - 32px), 1000px);
+  width: min(calc(100% - 48px), 1100px);
   gap: 10px;
   align-items: end;
   margin: 0 auto 18px;
-  padding: 10px 10px 10px 16px;
+  padding: 14px 14px 12px 20px;
   background: rgb(255 255 255 / 76%);
   border: 1px solid #bdcbee;
-  border-radius: 22px;
+  border-radius: 24px;
   box-shadow: 0 16px 40px rgb(76 106 174 / 18%);
   backdrop-filter: blur(12px);
 }
 .chat-input textarea {
-  min-height: 44px;
-  max-height: 150px;
-  padding: 10px 0 3px;
+  min-height: 66px;
+  max-height: 190px;
+  padding: 8px 0 3px;
   color: #263a66;
+  font-size: 15px;
+  line-height: 1.65;
   background: transparent;
   border: 0;
   outline: none;
@@ -1429,8 +1437,8 @@ onMounted(() => {
 }
 .chat-send {
   display: grid;
-  width: 38px;
-  height: 38px;
+  width: 42px;
+  height: 42px;
   place-items: center;
   color: #fff;
   background: #557ee7;
@@ -1444,18 +1452,19 @@ onMounted(() => {
 .input-hint {
   grid-column: 1;
   color: #8996b1;
-  font-size: 9px;
+  font-size: 11px;
 }
 .copy-answer {
   display: inline-flex;
   gap: 4px;
   align-items: center;
-  margin-top: 8px;
+  margin-top: 12px;
   padding: 4px 7px;
   color: #7987a5;
   background: transparent;
   border: 0;
   cursor: pointer;
+  font-size: 12px;
 }
 .copy-answer:hover {
   color: #426bd8;
