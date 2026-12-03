@@ -457,10 +457,24 @@ async function executeBidIntelligenceTool(name, args, question) {
     return {
       output: {
         sampleCount: rows.length,
+        noticeSummary: {
+          matchedNotices: rows.length,
+          candidateNotices: rows.filter((item) => item.notice_type === 'candidate').length,
+          finalResultNotices: rows.filter((item) => item.notice_type === 'result').length,
+          hasFinalResultNotice: rows.some((item) => item.notice_type === 'result'),
+        },
         analytics,
         historicalProfiles,
+        analysisTemplate: name === 'analyze_competitors' ? {
+          sections: ['核心结论', '项目竞争数据', '资格审查情况', 'AI分析', '当前无法判断'],
+          competitionTableColumns: [
+            '排名', '企业', '报价', '得分', '与第一名价差', '控制价下浮率',
+          ],
+          rule: '只能解释公告事实、projectComparisons.calculated与historicalProfiles，不得自行计算或补充事实。',
+        } : null,
         records: enriched.evidence.map((item) => ({
-          id: item.id, title: item.title, region: item.region, publishedAt: item.published_at,
+          id: item.id, noticeType: item.notice_type, title: item.title,
+          region: item.region, publishedAt: item.published_at,
           structuredFacts: item.structured, sourceUrl: item.source_url,
         })),
       }, evidence, searchedOnline,
@@ -505,7 +519,13 @@ async function requestBidIntelligenceAgent(question, history = []) {
 13. 没有完整评分细则时，禁止使用“决定胜负”“主要变量”“竞争关键点”“关键因素”“最大淘汰来源”等因果或最高级结论；只能描述“报价高度集中”“资格材料问题对已披露的投标人产生了直接影响”。禁止使用“名称具有本地/外地特征”等任何变相地域推断。
 14. analytics.competitorRanking 只代表当前项目检索样本，不能称为企业在“整个数据库”的出现次数；企业历史表现只能引用 historicalProfiles，并同时报告 sampleProjects。
 15. “第一中标候选人”不等于已确认“中标人”；只有中标结果公告或工具字段明确 winnerName 时才能称为中标。禁止把候选人第一名简写成“中标”。
-16. 禁止在工具计算结果之外继续派生新比例或区间（例如自行把0.255%换算为±0.13%）。禁止使用“真正差距不在报价”等无证据因果表述。`;
+16. 禁止在工具计算结果之外继续派生新比例或区间（例如自行把0.255%换算为±0.13%）。禁止使用“真正差距不在报价”等无证据因果表述。
+17. 只要调用 analyze_competitors，最终回答必须严格使用以下五个栏目，不能增删或改名：
+【核心结论】：只用一段话说明命中公告数、披露候选人数、得分/报价集中程度及是否检索到最终中标结果公告。
+【项目竞争数据】：只展示表格，列为“排名、企业、报价、得分、与第一名价差、控制价下浮率”；未知项填“—”。
+【资格审查情况】：只列被否决公司及公告明确原因；没有数据就写“公告未披露”。
+【AI分析】：只解释后端已计算的数据现象，例如报价高度集中、评分并列、已出现的资格材料风险；不得扩展企业画像。
+【当前无法判断】：明确列出最终中标人（没有结果公告时）、全部有效投标人数、企业长期竞争力、市场份额、跨区域身份、我方历史交锋情况（没有对应数据时）。`;
   const messages = [
     { role: 'system', content: systemPrompt },
     ...history.slice(-8).map((item) => ({ role: item.role, content: String(item.content || '').slice(0, 4000) })),
@@ -695,8 +715,18 @@ function buildBidAnalytics(question, structuredRecords) {
     const averagePrice = candidatePrices.length
       ? candidatePrices.reduce((sum, value) => sum + value, 0) / candidatePrices.length
       : null;
+    const firstCandidate = [...candidates]
+      .sort((a, b) => (Number(a.rank) || 999) - (Number(b.rank) || 999))[0];
+    const firstPrice = Number(firstCandidate?.quotedPrice) || null;
+    const controlPrice = Number(record.controlPrice) || null;
     const priceRange = candidatePrices.length > 1
       ? Math.max(...candidatePrices) - Math.min(...candidatePrices)
+      : null;
+    const priceStandardDeviation = candidatePrices.length > 1 && averagePrice != null
+      ? Math.sqrt(
+          candidatePrices.reduce((sum, value) => sum + (value - averagePrice) ** 2, 0)
+            / candidatePrices.length,
+        )
       : null;
     projectComparisons.push({
       projectName: record.projectName || '',
@@ -704,17 +734,33 @@ function buildBidAnalytics(question, structuredRecords) {
       evaluationMethod: record.evaluationMethod || '',
       disclosedCandidateCount: candidates.length,
       rejectedBidderCount: Array.isArray(record.rejectionReasons) ? record.rejectionReasons.length : 0,
-      candidates: candidates.map((candidate) => ({
-        rank: Number(candidate.rank) || null,
-        bidderName: candidate.bidderName || '',
-        quotedPrice: Number(candidate.quotedPrice) || null,
-        score: Number(candidate.score) || null,
-      })),
+      controlPrice,
+      candidates: candidates.map((candidate) => {
+        const quotedPrice = Number(candidate.quotedPrice) || null;
+        return {
+          rank: Number(candidate.rank) || null,
+          bidderName: candidate.bidderName || '',
+          quotedPrice,
+          score: Number(candidate.score) || null,
+          differenceFromFirst:
+            quotedPrice != null && firstPrice != null ? Number((quotedPrice - firstPrice).toFixed(2)) : null,
+          controlPriceDiscountRate:
+            quotedPrice != null && controlPrice
+              ? Number(((controlPrice - quotedPrice) / controlPrice * 100).toFixed(3))
+              : null,
+        };
+      }),
       calculated: {
         averageQuotedPrice: averagePrice == null ? null : Number(averagePrice.toFixed(2)),
         maxMinPriceDifference: priceRange == null ? null : Number(priceRange.toFixed(2)),
         priceRangePercentOfAverage:
           priceRange == null || !averagePrice ? null : Number((priceRange / averagePrice * 100).toFixed(3)),
+        quotedPriceStandardDeviation:
+          priceStandardDeviation == null ? null : Number(priceStandardDeviation.toFixed(2)),
+        quotedPriceCoefficientOfVariation:
+          priceStandardDeviation == null || !averagePrice
+            ? null
+            : Number((priceStandardDeviation / averagePrice * 100).toFixed(4)),
         maxMinScoreDifference:
           candidateScores.length > 1
             ? Number((Math.max(...candidateScores) - Math.min(...candidateScores)).toFixed(3))

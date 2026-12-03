@@ -895,19 +895,38 @@ function renderMarkdown(content: string) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
-  return escaped
-    .split(/\r?\n/)
-    .map((line) => {
-      const text = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-      if (/^#{1,4}\s+/.test(text))
-        return `<h4>${text.replace(/^#{1,4}\s+/, '')}</h4>`;
-      if (/^\d+[.、]\s*/.test(text))
-        return `<div class="answer-list numbered">${text}</div>`;
-      if (/^[-•]\s+/.test(text))
-        return `<div class="answer-list">${text.replace(/^[-•]\s+/, '')}</div>`;
-      return text.trim() ? `<p>${text}</p>` : '<div class="answer-space"></div>';
-    })
-    .join('');
+  const lines = escaped.split(/\r?\n/);
+  const output: string[] = [];
+  const inline = (value: string) => value.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  const tableCells = (line: string) => line
+    .replace(/^\s*\||\|\s*$/g, '')
+    .split('|')
+    .map((cell) => inline(cell.trim()));
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] || '';
+    const next = lines[index + 1] || '';
+    if (/^\s*\|/.test(line) && /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/.test(next)) {
+      const headers = tableCells(line);
+      const rows: string[][] = [];
+      index += 2;
+      while (index < lines.length && /^\s*\|/.test(lines[index] || '')) {
+        rows.push(tableCells(lines[index] || ''));
+        index += 1;
+      }
+      index -= 1;
+      output.push(`<div class="answer-table-wrap"><table class="answer-table"><thead><tr>${headers
+        .map((cell) => `<th>${cell}</th>`).join('')}</tr></thead><tbody>${rows
+        .map((row) => `<tr>${headers.map((_, cellIndex) => `<td>${row[cellIndex] || '—'}</td>`).join('')}</tr>`)
+        .join('')}</tbody></table></div>`);
+      continue;
+    }
+    const text = inline(line);
+    if (/^#{1,4}\s+/.test(text)) output.push(`<h4>${text.replace(/^#{1,4}\s+/, '')}</h4>`);
+    else if (/^\d+[.、]\s*/.test(text)) output.push(`<div class="answer-list numbered">${text}</div>`);
+    else if (/^[-•]\s+/.test(text)) output.push(`<div class="answer-list">${text.replace(/^[-•]\s+/, '')}</div>`);
+    else output.push(text.trim() ? `<p>${text}</p>` : '<div class="answer-space"></div>');
+  }
+  return output.join('');
 }
 async function copyAnswer(content: string) {
   try {
@@ -1409,6 +1428,34 @@ onMounted(() => {
 }
 .assistant-content :deep(.answer-space) {
   height: 9px;
+}
+.assistant-content :deep(.answer-table-wrap) {
+  overflow-x: auto;
+  margin: 12px 0 18px;
+  border: 1px solid #cbd6ec;
+  border-radius: 8px;
+}
+.assistant-content :deep(.answer-table) {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.assistant-content :deep(.answer-table th),
+.assistant-content :deep(.answer-table td) {
+  padding: 10px 12px;
+  text-align: left;
+  white-space: nowrap;
+  border-right: 1px solid #d7e0f1;
+  border-bottom: 1px solid #d7e0f1;
+}
+.assistant-content :deep(.answer-table th) {
+  color: #1d3567;
+  font-weight: 700;
+  background: #edf3ff;
+}
+.assistant-content :deep(.answer-table tr:last-child td) {
+  border-bottom: 0;
 }
 .tool-badges {
   display: flex;
