@@ -515,6 +515,7 @@ async function requestBidIntelligenceAgent(question, history = []) {
   const usedTools = [];
   let searchedOnline = false;
   let model = config.model;
+  let correctionRequested = false;
   for (let round = 0; round < 3; round += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeout * 1000);
@@ -530,8 +531,7 @@ async function requestBidIntelligenceAgent(question, history = []) {
         temperature: 0.2,
         max_tokens: 6000,
         messages,
-        tools: bidIntelligenceTools,
-        tool_choice: 'auto',
+        ...(correctionRequested ? {} : { tools: bidIntelligenceTools, tool_choice: 'auto' }),
       }),
     });
     clearTimeout(timer);
@@ -544,6 +544,21 @@ async function requestBidIntelligenceAgent(question, history = []) {
     if (!toolCalls.length) {
       const answer = String(assistant.content || '').trim();
       if (!answer) throw new Error('AI没有返回回答');
+      const boundaryViolation = usedTools.length && (
+        /决定胜负|真正(?:的)?差距|最大淘汰来源|名称.{0,12}(?:本地|外地)特征/.test(answer)
+        || /(?:第一名|第一中标候选人).{0,18}(?:已经?中标|为中标人)/.test(answer)
+        || /±\s*\d+(?:\.\d+)?%/.test(answer)
+      );
+      if (boundaryViolation && !correctionRequested) {
+        messages.push({ role: 'assistant', content: answer });
+        messages.push({
+          role: 'user',
+          content:
+            '刚才的草稿违反证据边界。请依据系统规则重写：删除无证据因果和最高级判断；第一中标候选人不得称为已中标；不得新增工具未提供的计算；不得根据企业名称推断地域。保持简洁，保留准确事实和后端计算值。',
+        });
+        correctionRequested = true;
+        continue;
+      }
       return { answer, model, evidence: [...allEvidence.values()], usedTools, searchedOnline };
     }
     messages.push({ role: 'assistant', content: assistant.content || '', tool_calls: toolCalls });
