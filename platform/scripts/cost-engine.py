@@ -667,7 +667,7 @@ def catalog_for_ui(payload: dict) -> dict:
     list_file, quota_file = catalog_paths(province, profession)
     tax_key = "general" if payload.get("taxMode", "一般计税") == "一般计税" else "simple"
     lists = load_lists(list_file)
-    quotas = load_quotas(quota_file) if quota_file else []
+    quotas = payload.get("provincialQuotas") or (load_quotas(quota_file) if quota_file else [])
     return {
         "lists": lists,
         "quotas": [{
@@ -730,7 +730,7 @@ def calculate(payload: dict) -> dict:
     rows, parsing = read_rows(payload.get("fileName", ""), payload.get("fileBase64", ""), ai)
     emit_progress(24, "字段智能识别", f"已识别 {len(rows)} 条清单记录")
     lists = load_lists(list_file)
-    quotas = load_quotas(quota_file) if quota_file else []
+    quotas = payload.get("provincialQuotas") or (load_quotas(quota_file) if quota_file else [])
     emit_progress(32, "加载定额数据库", f"清单库 {len(lists)} 条，定额库 {len(quotas)} 条")
     list_by_code = {item["code"]: item for item in lists}
     quota_by_code = {item["code"]: item for item in quotas}
@@ -904,7 +904,7 @@ def calculate(payload: dict) -> dict:
         },
         "sensitivity": sensitivity,
         "limitations": (
-            "江苏省建筑工程清单库已接入；江苏省定额价格库尚未导入，当前仅提供清单识别与匹配，价格结果为零且不可用于报价。"
+            "江苏省2026建筑与装饰工程定额及人材机消耗量已接入；当前数据库尚未包含资源单价，价格结果为零且不可直接用于报价。"
             if province == "江苏省" else
             "当前价格库仅覆盖山东建筑工程；其他专业先完成清单匹配，价格结果需补充对应地区定额库。"
         ) + "AI不可用时系统会自动切换到本地规则，不会中断测算。",

@@ -531,6 +531,41 @@ const quotaDbPool = mysql.createPool({
   dateStrings: true,
 });
 
+async function attachProvincialQuotaCatalog(payload) {
+  const province = String(payload?.province || '').trim();
+  const profession = String(payload?.profession || '').trim();
+  if (province !== '江苏省' || profession !== '建筑工程') return payload;
+  const [datasets] = await quotaDbPool.query(
+    `SELECT id, dataset_name, quota_year, profession FROM quota_dataset
+     WHERE province = ? AND status = 'active' AND profession LIKE ?
+     ORDER BY quota_year DESC, id DESC LIMIT 1`,
+    [province, '%建筑%'],
+  );
+  if (!datasets.length) return payload;
+  const dataset = datasets[0];
+  const [rows] = await quotaDbPool.query(
+    `SELECT q.quota_code AS code, q.project_name AS name, q.unit,
+      CONCAT('第', q.chapter_no, '章 > ', q.section_name) AS chapter,
+      q.work_content AS workContent
+     FROM quota_item q WHERE q.dataset_id = ? ORDER BY q.chapter_no, q.quota_code`,
+    [dataset.id],
+  );
+  return {
+    ...payload,
+    provincialQuotaDataset: {
+      id: Number(dataset.id),
+      name: dataset.dataset_name,
+      year: Number(dataset.quota_year),
+      profession: dataset.profession,
+    },
+    provincialQuotas: rows.map((row) => ({
+      ...row,
+      simple: { unitPrice: 0, labour: 0, material: 0, machine: 0 },
+      general: { unitPrice: 0, labour: 0, material: 0, machine: 0 },
+    })),
+  };
+}
+
 const trackingStages = ['线索阶段', '初步对接', '资审报名', '标书编制', '已递交', '已开标'];
 const trackingStageLabels = {
   LEAD: '线索阶段',
@@ -1807,7 +1842,7 @@ async function handleApi(request, urlPath, response) {
       return true;
     }
     if (urlPath === '/api/cost/analyze' && request.method === 'POST') {
-      const body = await readJsonBody(request, 16_000_000);
+      const body = await attachProvincialQuotaCatalog(await readJsonBody(request, 16_000_000));
       const pythonExecutable = process.env.PYTHON_EXECUTABLE || 'D:\\Python313\\python.exe';
       const engineScript = join(import.meta.dirname, 'cost-engine.py');
       const result = await runCostEngine(pythonExecutable, engineScript, body);
@@ -2446,7 +2481,7 @@ async function handleApi(request, urlPath, response) {
       return true;
     }
     if (urlPath === '/api/cost/analyze-stream' && request.method === 'POST') {
-      const body = await readJsonBody(request, 16_000_000);
+      const body = await attachProvincialQuotaCatalog(await readJsonBody(request, 16_000_000));
       const pythonExecutable = process.env.PYTHON_EXECUTABLE || 'D:\\Python313\\python.exe';
       const engineScript = join(import.meta.dirname, 'cost-engine.py');
       response.writeHead(200, {
