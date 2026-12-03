@@ -348,6 +348,67 @@ async function queryBidNotices({ keyword = '', region = '', days = 0, limit = 8 
   return rows;
 }
 
+async function queryCompanyHistoricalNotices(companyName, days = 365, limit = 10) {
+  const safeDays = Math.min(1095, Math.max(1, Number(days) || 365));
+  const safeLimit = Math.min(20, Math.max(1, Number(limit) || 10));
+  const [rows] = await dbPool.query(
+    `SELECT n.id, n.notice_type, n.title, n.region, n.source_url, n.published_at,
+       n.content_excerpt
+     FROM bid_intelligence_notice_analysis a
+     JOIN bid_intelligence_notices n ON n.id = a.notice_id
+     WHERE a.extraction_status = 'completed'
+       AND CAST(a.structured_payload AS CHAR) LIKE ?
+       AND n.published_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+     ORDER BY n.published_at DESC, n.id DESC LIMIT ?`,
+    [`%${companyName}%`, safeDays, safeLimit],
+  );
+  return rows;
+}
+
+function buildCompanyHistoryProfile(companyName, structuredRecords) {
+  const seenProjects = new Set();
+  const observations = [];
+  for (const record of structuredRecords) {
+    const projectKey = String(record.sectionCode || record.projectName || record.id || '').trim();
+    if (!projectKey || seenProjects.has(projectKey)) continue;
+    const candidate = (Array.isArray(record.candidates) ? record.candidates : []).find((item) => {
+      const name = String(item.bidderName || '').trim();
+      return name && (name.includes(companyName) || companyName.includes(name));
+    });
+    if (!candidate) continue;
+    seenProjects.add(projectKey);
+    observations.push({
+      projectName: record.projectName || '',
+      sectionCode: record.sectionCode || '',
+      rank: Number(candidate.rank) || null,
+      quotedPrice: Number(candidate.quotedPrice) || null,
+      score: Number(candidate.score) || null,
+      isFirst: Number(candidate.rank) === 1 || String(record.winnerName || '').includes(companyName),
+    });
+  }
+  const ranks = observations.map((item) => item.rank).filter((value) => Number.isFinite(value));
+  const quotedPrices = observations
+    .map((item) => item.quotedPrice)
+    .filter((value) => Number.isFinite(value) && value > 0);
+  return {
+    companyName,
+    sampleProjects: observations.length,
+    firstRankCount: observations.filter((item) => item.isFirst).length,
+    firstRankRate:
+      observations.length
+        ? Number((observations.filter((item) => item.isFirst).length / observations.length * 100).toFixed(1))
+        : null,
+    averageRank:
+      ranks.length ? Number((ranks.reduce((sum, value) => sum + value, 0) / ranks.length).toFixed(2)) : null,
+    averageQuotedPrice:
+      quotedPrices.length
+        ? Number((quotedPrices.reduce((sum, value) => sum + value, 0) / quotedPrices.length).toFixed(2))
+        : null,
+    observations,
+    boundary: observations.length < 3 ? '历史样本少于3个，不足以判断长期竞争力或总体中标率' : '',
+  };
+}
+
 async function executeBidIntelligenceTool(name, args, question) {
   const evidence = [];
   let searchedOnline = false;
@@ -376,10 +437,28 @@ async function executeBidIntelligenceTool(name, args, question) {
     const analyticsQuestion = args.own_company
       ? `${question}\n我方公司名称是：${String(args.own_company).slice(0, 100)}`
       : question;
+    const analytics = buildBidAnalytics(analyticsQuestion, enriched.structured);
+    const historicalProfiles = [];
+    if (name === 'analyze_competitors') {
+      const companyNames = [...new Set(
+        enriched.structured.flatMap((record) =>
+          (Array.isArray(record.candidates) ? record.candidates : [])
+            .map((candidate) => String(candidate.bidderName || '').trim())
+            .filter(Boolean),
+        ),
+      )].slice(0, 5);
+      for (const companyName of companyNames) {
+        const companyRows = await queryCompanyHistoricalNotices(companyName, args.days || 365, 10);
+        companyRows.forEach((item) => evidence.push(item));
+        const companyEnriched = await enrichBidNoticeRecords(companyRows);
+        historicalProfiles.push(buildCompanyHistoryProfile(companyName, companyEnriched.structured));
+      }
+    }
     return {
       output: {
         sampleCount: rows.length,
-        analytics: buildBidAnalytics(analyticsQuestion, enriched.structured),
+        analytics,
+        historicalProfiles,
         records: enriched.evidence.map((item) => ({
           id: item.id, title: item.title, region: item.region, publishedAt: item.published_at,
           structuredFacts: item.structured, sourceUrl: item.source_url,
@@ -410,13 +489,23 @@ async function requestBidIntelligenceAgent(question, history = []) {
   const endpoint = config.baseUrl.endsWith('/chat/completions')
     ? config.baseUrl
     : `${config.baseUrl}/chat/completions`;
-  const systemPrompt = `你是“AI投标情报助手”，以 DeepSeek 作为通用智能中枢。你的职责：
+  const systemPrompt = `你是“AI投标情报助手”，当前实际配置模型是“${config.model}”。你的职责：
 1. 通用知识、概念解释、写作、推理和日常问题直接回答，不要调用工具。
 2. 只有用户询问具体项目、企业中标记录、竞争对手、投标趋势或公告原文时，才调用专业工具。
-3. 工具返回的是可信业务数据；不得编造项目、中标人、金额、排名和评分。没有查到就明确说明。
-4. 专业分析先给可执行结论，再给事实与指标，最后给建议；区分公告事实、数据推断和AI建议。
-5. 引用业务事实时应指出公告名称；原文链接由系统在回答下方统一展示。
-6. 用户只有在提示词中明确说明我方公司名称时，才能识别我方，不得自行猜测。`;
+3. 用户询问模型身份时，用一至两句话简短回答，并使用上述实际配置模型名称，不得猜测或写死其他型号。
+4. 工具返回的是可信业务数据；不得编造项目、中标人、金额、排名和评分。没有查到就明确说明。
+5. 专业回答必须严格分成【结论】【公告事实】【系统计算】【AI分析】【当前无法判断】；没有内容的部分可省略。事实与推断不得混写。
+6. 所有金额差、比例、平均值、离散度和排名统计，只能引用工具中 calculated/projectComparisons 等后端计算结果，禁止自行心算或估算。
+7. 公告未明确提供的事实不得确定陈述。企业注册地址、外地企业身份、市场地位和长期竞争力必须有数据库证据，禁止根据企业名称猜测。
+8. “披露3名候选人”不等于“仅有3家有效投标人”；单项目不得推出企业长期中标率、区域地位或总体竞争力。
+9. 建议必须与证据强度匹配。不得擅自给出0.1%等精度阈值，不得把“降低废标风险”写成“直接提高中标率”。
+10. 默认简洁回答：先直接回答用户最关心的问题，再列不超过5项关键数据；除非用户要求报告，不写冗长背景。
+11. 引用业务事实时应指出公告名称；原文链接由系统在回答下方统一展示。
+12. 用户只有在提示词中明确说明我方公司名称时，才能识别我方，不得自行猜测。
+13. 没有完整评分细则时，禁止使用“决定胜负”“主要变量”“最大淘汰来源”等因果或最高级结论；只能描述“报价高度集中”“资格材料问题对已披露的3家投标人产生了直接影响”。禁止使用“名称具有本地/外地特征”等任何变相地域推断。
+14. analytics.competitorRanking 只代表当前项目检索样本，不能称为企业在“整个数据库”的出现次数；企业历史表现只能引用 historicalProfiles，并同时报告 sampleProjects。
+15. “第一中标候选人”不等于已确认“中标人”；只有中标结果公告或工具字段明确 winnerName 时才能称为中标。禁止把候选人第一名简写成“中标”。
+16. 禁止在工具计算结果之外继续派生新比例或区间（例如自行把0.255%换算为±0.13%）。禁止使用“真正差距不在报价”等无证据因果表述。`;
   const messages = [
     { role: 'system', content: systemPrompt },
     ...history.slice(-8).map((item) => ({ role: item.role, content: String(item.content || '').slice(0, 4000) })),
@@ -565,8 +654,53 @@ function buildBidAnalytics(question, structuredRecords) {
   const ownCompany = identifyOwnCompany(question);
   const bidders = new Map();
   const prices = [];
-  for (const record of structuredRecords) {
+  const projectComparisons = [];
+  const seenProjects = new Set();
+  const uniqueStructuredRecords = structuredRecords.filter((record) => {
+    const key = String(record.sectionCode || record.projectName || record.id || '').trim();
+    if (!key || seenProjects.has(key)) return false;
+    seenProjects.add(key);
+    return true;
+  });
+  for (const record of uniqueStructuredRecords) {
     const candidates = Array.isArray(record.candidates) ? record.candidates : [];
+    const candidatePrices = candidates
+      .map((candidate) => Number(candidate.quotedPrice))
+      .filter((value) => Number.isFinite(value) && value > 0);
+    const candidateScores = candidates
+      .map((candidate) => Number(candidate.score))
+      .filter((value) => Number.isFinite(value));
+    const averagePrice = candidatePrices.length
+      ? candidatePrices.reduce((sum, value) => sum + value, 0) / candidatePrices.length
+      : null;
+    const priceRange = candidatePrices.length > 1
+      ? Math.max(...candidatePrices) - Math.min(...candidatePrices)
+      : null;
+    projectComparisons.push({
+      projectName: record.projectName || '',
+      sectionCode: record.sectionCode || '',
+      evaluationMethod: record.evaluationMethod || '',
+      disclosedCandidateCount: candidates.length,
+      rejectedBidderCount: Array.isArray(record.rejectionReasons) ? record.rejectionReasons.length : 0,
+      candidates: candidates.map((candidate) => ({
+        rank: Number(candidate.rank) || null,
+        bidderName: candidate.bidderName || '',
+        quotedPrice: Number(candidate.quotedPrice) || null,
+        score: Number(candidate.score) || null,
+      })),
+      calculated: {
+        averageQuotedPrice: averagePrice == null ? null : Number(averagePrice.toFixed(2)),
+        maxMinPriceDifference: priceRange == null ? null : Number(priceRange.toFixed(2)),
+        priceRangePercentOfAverage:
+          priceRange == null || !averagePrice ? null : Number((priceRange / averagePrice * 100).toFixed(3)),
+        maxMinScoreDifference:
+          candidateScores.length > 1
+            ? Number((Math.max(...candidateScores) - Math.min(...candidateScores)).toFixed(3))
+            : null,
+      },
+      boundary:
+        '候选人数仅代表公告披露数量，不能据此认定全部有效投标人数量；评分原因需结合完整评标办法确认。',
+    });
     for (const candidate of candidates) {
       const name = String(candidate.bidderName || '').trim();
       if (!name) continue;
@@ -594,7 +728,8 @@ function buildBidAnalytics(question, structuredRecords) {
     .slice(0, 15);
   return {
     ownCompany,
-    sampleNotices: structuredRecords.length,
+    sampleNotices: uniqueStructuredRecords.length,
+    duplicateNoticesExcluded: Math.max(0, structuredRecords.length - uniqueStructuredRecords.length),
     candidateRecords: [...bidders.values()].reduce((sum, item) => sum + item.appearances, 0),
     winnerPriceStats: prices.length
       ? {
@@ -604,7 +739,14 @@ function buildBidAnalytics(question, structuredRecords) {
           average: Number((prices.reduce((sum, value) => sum + value, 0) / prices.length).toFixed(2)),
         }
       : null,
+    projectComparisons,
     competitorRanking,
+    evidenceRules: [
+      '企业注册地和跨区域身份未由公告明确提供时不得判断',
+      '单项目样本不得推导长期中标能力、区域市场地位或总体中标率',
+      '候选人披露数量不等于全部有效投标人数量',
+      '所有比例和价差以 projectComparisons.calculated 为准',
+    ],
     note: ownCompany
       ? `已根据本次用户提示识别我方为“${ownCompany}”`
       : '本次提示未说明我方公司名称，不执行我方与竞争对手定向对比',
