@@ -28,18 +28,39 @@ from openpyxl import load_workbook
 
 DATA_ROOT_CANDIDATES = [
     Path(os.getenv("COST_DATA_ROOT", "")) if os.getenv("COST_DATA_ROOT") else None,
+    Path(r"D:\AI工程造价\AI工程造价系统"),
     Path(r"D:\AI工程造价系统"),
     Path(r"D:\AI+BIM"),
 ]
 DATA_ROOT = next((path for path in DATA_ROOT_CANDIDATES if path and path.exists()), Path(r"D:\AI工程造价系统"))
-PROFESSION_FILES = {
-    "建筑工程": DATA_ROOT / "建筑工程清单库" / "山东2013清单规范-建筑工程.xlsx",
-    "安装工程": DATA_ROOT / "安装工程清单库" / "山东2013清单规范-安装工程.xlsx",
-    "市政工程": DATA_ROOT / "市政工程清单库" / "山东2013清单规范-市政工程.xlsx",
-    "矿山工程": DATA_ROOT / "矿山工程清单库" / "山东2013清单规范-矿山工程.xlsx",
-    "园林绿化工程": DATA_ROOT / "园林绿化工程清单库" / "山东2013清单规范-园林绿化工程.xlsx",
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+JIANGSU_DATA_ROOT = REPOSITORY_ROOT / "modules" / "module-2" / "data" / "江苏省"
+PROVINCE_PROFESSION_FILES = {
+    "山东省": {
+        "建筑工程": DATA_ROOT / "建筑工程清单库" / "山东2013清单规范-建筑工程.xlsx",
+        "安装工程": DATA_ROOT / "安装工程清单库" / "山东2013清单规范-安装工程.xlsx",
+        "市政工程": DATA_ROOT / "市政工程清单库" / "山东2013清单规范-市政工程.xlsx",
+        "矿山工程": DATA_ROOT / "矿山工程清单库" / "山东2013清单规范-矿山工程.xlsx",
+        "园林绿化工程": DATA_ROOT / "园林绿化工程清单库" / "山东2013清单规范-园林绿化工程.xlsx",
+    },
+    "江苏省": {
+        "建筑工程": JIANGSU_DATA_ROOT / "清单" / "房屋建筑与装饰工程" / "江苏2024清单规范-房屋建筑与装饰工程.xlsx",
+    },
 }
 QUOTA_FILE = DATA_ROOT / "建筑工程价目表.json"
+
+
+def catalog_paths(province: str, profession: str) -> tuple[Path, Path | None]:
+    province_files = PROVINCE_PROFESSION_FILES.get(province)
+    if not province_files:
+        raise ValueError(f"{province}清单库待补充")
+    list_file = province_files.get(profession)
+    if not list_file:
+        raise ValueError(f"{province}暂未配置{profession}清单库")
+    if not list_file.exists():
+        raise ValueError(f"{province}{profession}清单文件不存在：{list_file}")
+    quota_file = QUOTA_FILE if province == "山东省" and profession == "建筑工程" and QUOTA_FILE.exists() else None
+    return list_file, quota_file
 
 if hasattr(sys.stdin, "reconfigure"):
     sys.stdin.reconfigure(encoding="utf-8")
@@ -128,9 +149,32 @@ class AIClient:
             return {}
         response = self.json_completion(
             "你是工程造价清单与定额匹配专家。只能从每个项目提供的候选清单和候选定额中选择，"
-            "禁止生成不存在的编码或价格。结合名称、项目特征、单位和施工工艺判断。返回JSON："
-            '{"results":[{"id":"项目id","listCode":"候选编码或空","quotaCode":"候选编码或空",'
-            '"confidence":0到1,"reason":"选择依据或无法确定原因"}]}。',
+            "禁止生成不存在的编码或价格。结合名称、项目特征、单位和施工工艺判断。"
+            "一个清单项目通常需要多条定额共同覆盖，必须选择能够完整覆盖工作内容的最小、不重复组合，"
+            "不要把互斥施工方案同时选入。每个项目最多选择8条定额；coefficient是将该定额单位价格换算到"
+            "当前清单计量单位所需的正数系数，无法可靠换算时填1并在reason中明确要求复核。无可靠定额则返回空数组。返回JSON："
+            '{"results":[{"id":"项目id","listCode":"候选编码或空","quotaSelections":'
+            '[{"code":"候选定额编码","coefficient":1,"reason":"该定额覆盖的工序"}],'
+            '"confidence":0到1,"reason":"组合选择依据或无法确定原因"}]}。',
+            {"projects": entries},
+        )
+        return {text(item.get("id")): item for item in (response or {}).get("results", []) if text(item.get("id"))}
+
+    def expand_match_queries(self, entries: list[dict]) -> dict[str, dict]:
+        """Generate independent retrieval queries before the model sees candidates.
+
+        This prevents the first local top-N ranking from permanently excluding a
+        semantically correct catalog item. The generated terms are searched
+        against the complete local list and quota libraries.
+        """
+        if not entries:
+            return {}
+        response = self.json_completion(
+            "你是工程造价检索专家。不要选择答案，也不要编造价格。根据项目名称、项目特征和单位，"
+            "独立生成用于检索完整清单库和完整定额库的规范化短语、同义词和施工工艺词。"
+            "不要受任何候选列表影响。每类最多4个短语；可能的编码仅在十分确定时给出。返回JSON："
+            '{"results":[{"id":"项目id","listSearchTerms":["短语"],'
+            '"quotaSearchTerms":["短语"],"possibleCodes":["编码"]}]}。',
             {"projects": entries},
         )
         return {text(item.get("id")): item for item in (response or {}).get("results", []) if text(item.get("id"))}
@@ -161,6 +205,56 @@ def number(value) -> float:
         return float(cleaned) if cleaned else 0.0
     except ValueError:
         return 0.0
+
+
+def normalize_quota_selections(choice: dict | None) -> list[dict]:
+    """Normalize the new multi-quota response and legacy single-code responses."""
+    if not choice:
+        return []
+    raw = choice.get("quotaSelections")
+    if not isinstance(raw, list):
+        raw = [{"code": code} for code in choice.get("quotaCodes", [])] if isinstance(choice.get("quotaCodes"), list) else []
+    legacy_code = text(choice.get("quotaCode"))
+    if not raw and legacy_code:
+        raw = [{"code": legacy_code}]
+    result = []
+    seen = set()
+    for entry in raw:
+        entry = entry if isinstance(entry, dict) else {"code": entry}
+        code = text(entry.get("code"))
+        if not code or code in seen:
+            continue
+        coefficient = number(entry.get("coefficient")) or 1.0
+        if coefficient <= 0 or coefficient > 10000:
+            coefficient = 1.0
+        result.append({"code": code, "coefficient": coefficient, "reason": text(entry.get("reason"))})
+        seen.add(code)
+        if len(result) == 8:
+            break
+    return result
+
+
+def quota_contribution(item: dict, tax_mode: str, coefficient=1.0, reason="") -> dict:
+    prices = item["general" if tax_mode == "一般计税" else "simple"]
+    coefficient = max(0.0, number(coefficient))
+    return {
+        "code": item.get("code", ""), "name": item.get("name", ""),
+        "unit": item.get("unit", ""), "chapter": item.get("chapter", ""),
+        "coefficient": coefficient, "reason": reason,
+        "unitLabour": prices["labour"] * coefficient,
+        "unitMaterial": prices["material"] * coefficient,
+        "unitMachine": prices["machine"] * coefficient,
+        "unitPrice": prices["unitPrice"] * coefficient,
+    }
+
+
+def sum_quota_contributions(selections: list[dict]) -> dict:
+    return {
+        "unitPrice": sum(item.get("unitPrice", 0.0) for item in selections),
+        "labour": sum(item.get("unitLabour", 0.0) for item in selections),
+        "material": sum(item.get("unitMaterial", 0.0) for item in selections),
+        "machine": sum(item.get("unitMachine", 0.0) for item in selections),
+    }
 
 
 def normalized(value) -> str:
@@ -297,11 +391,30 @@ def infer_fields(headers: list[str], data_rows: list[list], ai: AIClient | None 
             combined = header_value * 0.68 + sample_value * 0.32
             scores.append((combined, header_value, sample_value, field, column))
     fields, used = {}, set()
-    ai_mappings = ai.field_mapping(headers, [[text(cell) for cell in row] for row in data_rows[:8]]) if ai else {}
     mappings = []
+    # Exact standard headers are authoritative. In particular, when a source has
+    # both "工程名称" (group/project heading) and "项目名称" (bill item), AI must
+    # not replace the exact 项目名称 column with the broader alias 工程名称.
+    for field, definition in FIELD_DEFINITIONS.items():
+        expected = normalized(definition["label"])
+        column = next((index for index, header in enumerate(headers) if normalized(header) == expected), None)
+        if column is None or column in used:
+            continue
+        fields[field] = column
+        used.add(column)
+        mappings.append({
+            "standardField": field,
+            "standardLabel": definition["label"],
+            "sourceHeader": headers[column],
+            "column": column + 1,
+            "confidence": 100.0,
+            "method": "标准表头精确匹配",
+            "reason": "原始表头与标准字段完全一致，优先级高于AI和别名推断",
+        })
+    ai_mappings = ai.field_mapping(headers, [[text(cell) for cell in row] for row in data_rows[:8]]) if ai else {}
     for field, decision in ai_mappings.items():
         column = decision["column"]
-        if column in used:
+        if field in fields or column in used:
             continue
         fields[field] = column
         used.add(column)
@@ -524,8 +637,8 @@ def price_block(value, general=False):
     }
 
 
-def load_quotas() -> list[dict]:
-    source = json.loads(QUOTA_FILE.read_text(encoding="utf-8"))
+def load_quotas(path: Path) -> list[dict]:
+    source = json.loads(path.read_text(encoding="utf-8"))
     result = []
     def walk(node, parents=()):
         if isinstance(node, dict):
@@ -549,12 +662,12 @@ def load_quotas() -> list[dict]:
 
 
 def catalog_for_ui(payload: dict) -> dict:
+    province = payload.get("province", "山东省")
     profession = payload.get("profession", "建筑工程")
-    if profession not in PROFESSION_FILES:
-        raise ValueError("不支持的工程专业")
+    list_file, quota_file = catalog_paths(province, profession)
     tax_key = "general" if payload.get("taxMode", "一般计税") == "一般计税" else "simple"
-    lists = load_lists(PROFESSION_FILES[profession])
-    quotas = load_quotas() if profession == "建筑工程" else []
+    lists = load_lists(list_file)
+    quotas = load_quotas(quota_file) if quota_file else []
     return {
         "lists": lists,
         "quotas": [{
@@ -574,8 +687,11 @@ def similarity(query: str, candidate: str, source_unit="", candidate_unit="") ->
     ratio = SequenceMatcher(None, left, right).ratio()
     contains = 1.0 if left in right or right in left else 0.0
     common = len(set(left) & set(right)) / max(1, len(set(left)))
+    left_bigrams = {left[index:index + 2] for index in range(max(1, len(left) - 1))}
+    right_bigrams = {right[index:index + 2] for index in range(max(1, len(right) - 1))}
+    bigram = len(left_bigrams & right_bigrams) / max(1, len(left_bigrams | right_bigrams))
     unit_bonus = 0.08 if source_unit and candidate_unit and normalized(source_unit) == normalized(candidate_unit) else 0.0
-    return min(1.0, ratio * 0.58 + common * 0.27 + contains * 0.15 + unit_bonus)
+    return min(1.0, ratio * 0.42 + bigram * 0.25 + common * 0.18 + contains * 0.15 + unit_bonus)
 
 
 def best_match(query: str, unit: str, candidates: list[dict]):
@@ -590,16 +706,31 @@ def top_matches(query: str, unit: str, candidates: list[dict], limit=5):
     )[:limit]
 
 
+def expanded_matches(queries: list[str], unit: str, candidates: list[dict], existing: list, possible_codes: list[str], limit=30):
+    """Search the complete library with multiple independent queries and merge results."""
+    by_code = {item["code"]: item for item in candidates}
+    merged = {item["code"]: (score, item) for score, item in existing}
+    for code in possible_codes:
+        if code in by_code:
+            merged[code] = (1.0, by_code[code])
+    for query in queries[:8]:
+        for score, item in top_matches(query, unit, candidates, 12):
+            previous = merged.get(item["code"])
+            if previous is None or score > previous[0]:
+                merged[item["code"]] = (score, item)
+    return sorted(merged.values(), key=lambda value: value[0], reverse=True)[:limit]
+
+
 def calculate(payload: dict) -> dict:
+    province = payload.get("province", "山东省")
     profession = payload.get("profession", "建筑工程")
-    if profession not in PROFESSION_FILES:
-        raise ValueError("不支持的工程专业")
+    list_file, quota_file = catalog_paths(province, profession)
     emit_progress(8, "读取清单文件", "正在校验文件并识别工作表")
     ai = AIClient()
     rows, parsing = read_rows(payload.get("fileName", ""), payload.get("fileBase64", ""), ai)
     emit_progress(24, "字段智能识别", f"已识别 {len(rows)} 条清单记录")
-    lists = load_lists(PROFESSION_FILES[profession])
-    quotas = load_quotas() if profession == "建筑工程" else []
+    lists = load_lists(list_file)
+    quotas = load_quotas(quota_file) if quota_file else []
     emit_progress(32, "加载定额数据库", f"清单库 {len(lists)} 条，定额库 {len(quotas)} 条")
     list_by_code = {item["code"]: item for item in lists}
     quota_by_code = {item["code"]: item for item in quotas}
@@ -615,12 +746,12 @@ def calculate(payload: dict) -> dict:
         source_code = row["originalCode"]
         list_item = list_by_code.get(source_code)
         list_score = 1.0 if list_item else 0.0
-        list_candidates = top_matches(query, row["unit"], lists)
+        list_candidates = top_matches(query, row["unit"], lists, 20)
         if not list_item:
             list_score, list_item = list_candidates[0] if list_candidates else (0.0, None)
         quota_item = quota_by_code.get(source_code)
         quota_score = 1.0 if quota_item else 0.0
-        quota_candidates = top_matches(query + " " + (list_item or {}).get("name", ""), row["unit"], quotas)
+        quota_candidates = top_matches(query + " " + (list_item or {}).get("name", ""), row["unit"], quotas, 20)
         if not quota_item:
             quota_score, quota_item = quota_candidates[0] if quota_candidates else (0.0, None)
         prepared.append({
@@ -628,21 +759,40 @@ def calculate(payload: dict) -> dict:
             "listScore": list_score, "quotaScore": quota_score,
             "listCandidates": list_candidates, "quotaCandidates": quota_candidates,
         })
-        exact = source_code in list_by_code or source_code in quota_by_code
+        exact = source_code in list_by_code and (not quotas or source_code in quota_by_code)
         if ai.enabled and not exact and len(ai_requests) < ai_match_limit:
             ai_requests.append({
                 "id": str(index), "name": row["name"], "features": row["features"], "unit": row["unit"],
-                "listCandidates": [{"code": item["code"], "name": item["name"], "unit": item["unit"], "localScore": round(score, 3)} for score, item in list_candidates],
-                "quotaCandidates": [{"code": item["code"], "name": item["name"], "unit": item["unit"], "chapter": item.get("chapter", ""), "localScore": round(score, 3)} for score, item in quota_candidates],
             })
         if index == 0 or (index + 1) % 50 == 0 or index + 1 == min(len(rows), 2000):
             ratio = (index + 1) / max(1, min(len(rows), 2000))
             emit_progress(32 + round(ratio * 28), "本地清单与定额初筛", f"已处理 {index + 1}/{min(len(rows), 2000)} 条")
     ai_choices = {}
     request_batches = max(1, (len(ai_requests) + 11) // 12)
+    query_expansions = {}
     for batch_index, start in enumerate(range(0, len(ai_requests), 12)):
-        ai_choices.update(ai.choose_matches(ai_requests[start : start + 12]))
-        emit_progress(60 + round((batch_index + 1) / request_batches * 22), "AI语义复核", f"已复核 {min(start + 12, len(ai_requests))}/{len(ai_requests)} 条疑难项")
+        query_expansions.update(ai.expand_match_queries(ai_requests[start : start + 12]))
+        emit_progress(60 + round((batch_index + 1) / request_batches * 8), "AI全库检索扩展", f"已扩展 {min(start + 12, len(ai_requests))}/{len(ai_requests)} 条检索词")
+    enriched_requests = []
+    for request in ai_requests:
+        index = int(request["id"])
+        item = prepared[index]
+        expansion = query_expansions.get(request["id"], {})
+        possible_codes = [text(code) for code in expansion.get("possibleCodes", []) if text(code)]
+        list_queries = [f'{item["row"]["name"]} {item["row"]["features"]}'.strip()]
+        list_queries.extend(text(value) for value in expansion.get("listSearchTerms", []) if text(value))
+        quota_queries = list(list_queries)
+        quota_queries.extend(text(value) for value in expansion.get("quotaSearchTerms", []) if text(value))
+        item["listCandidates"] = expanded_matches(list_queries, item["row"]["unit"], lists, item["listCandidates"], possible_codes)
+        item["quotaCandidates"] = expanded_matches(quota_queries, item["row"]["unit"], quotas, item["quotaCandidates"], possible_codes)
+        enriched_requests.append({
+            **request,
+            "listCandidates": [{"code": candidate["code"], "name": candidate["name"], "unit": candidate["unit"], "retrievalScore": round(score, 3)} for score, candidate in item["listCandidates"]],
+            "quotaCandidates": [{"code": candidate["code"], "name": candidate["name"], "unit": candidate["unit"], "chapter": candidate.get("chapter", ""), "retrievalScore": round(score, 3)} for score, candidate in item["quotaCandidates"]],
+        })
+    for batch_index, start in enumerate(range(0, len(enriched_requests), 12)):
+        ai_choices.update(ai.choose_matches(enriched_requests[start : start + 12]))
+        emit_progress(68 + round((batch_index + 1) / request_batches * 14), "AI语义复核", f"已复核 {min(start + 12, len(enriched_requests))}/{len(enriched_requests)} 条疑难项")
     if not ai_requests:
         emit_progress(82, "匹配结果复核", "编码与本地语义匹配已完成")
 
@@ -653,34 +803,45 @@ def calculate(payload: dict) -> dict:
         source_code = row["originalCode"]
         list_item, quota_item = item["listItem"], item["quotaItem"]
         list_score, quota_score = item["listScore"], item["quotaScore"]
+        selected_quotas = []
+        quota_scores = []
         ai_choice = ai_choices.get(str(index))
         ai_reason = ""
         if ai_choice:
             selected_list = text(ai_choice.get("listCode"))
-            selected_quota = text(ai_choice.get("quotaCode"))
-            allowed_lists = {candidate[1]["code"]: candidate[1] for candidate in item["listCandidates"]}
-            allowed_quotas = {candidate[1]["code"]: candidate[1] for candidate in item["quotaCandidates"]}
+            ai_confidence = max(0.0, min(1.0, number(ai_choice.get("confidence"))))
+            allowed_lists = {candidate[1]["code"]: candidate for candidate in item["listCandidates"]}
+            allowed_quotas = {candidate[1]["code"]: candidate for candidate in item["quotaCandidates"]}
             if selected_list in allowed_lists:
-                list_item = allowed_lists[selected_list]
-                list_score = max(list_score, number(ai_choice.get("confidence")))
-            if selected_quota in allowed_quotas:
-                quota_item = allowed_quotas[selected_quota]
-                quota_score = max(quota_score, number(ai_choice.get("confidence")))
+                retrieval_score, list_item = allowed_lists[selected_list]
+                list_score = max(retrieval_score, ai_confidence)
+            for selection in normalize_quota_selections(ai_choice):
+                if selection["code"] not in allowed_quotas:
+                    continue
+                retrieval_score, selected_item = allowed_quotas[selection["code"]]
+                selected_quotas.append(quota_contribution(
+                    selected_item, tax_mode, selection["coefficient"], selection["reason"]
+                ))
+                quota_scores.append(max(retrieval_score, ai_confidence))
             ai_reason = text(ai_choice.get("reason"))
-        prices = {"unitPrice": 0.0, "labour": 0.0, "material": 0.0, "machine": 0.0}
-        if quota_item:
-            prices = quota_item["general" if tax_mode == "一般计税" else "simple"]
+        if not selected_quotas and quota_item and not ai_choice:
+            selected_quotas = [quota_contribution(quota_item, tax_mode)]
+            quota_scores = [quota_score]
+        prices = sum_quota_contributions(selected_quotas)
         quantity = row["quantity"]
         for field in totals:
             totals[field] += prices[field] * quantity
         # The final confidence must reflect the complete list + quota chain.
         # Using max() made a strong list match hide a weak quota match (for
         # example showing 95% while still requiring review).
-        confidence = round((min(list_score, quota_score) if quotas else list_score) * 100, 1)
+        quota_confidence = min(quota_scores) if quota_scores else 0.0
+        confidence = round((min(list_score, quota_confidence) if quotas else list_score) * 100, 1)
         review_reasons = []
-        matched = list_score >= 0.72 and (not quotas or quota_score >= 0.62)
+        matched = list_score >= 0.72 and (not quotas or (selected_quotas and quota_confidence >= 0.62))
         if not matched:
             review_reasons.append("清单/定额匹配置信度不足")
+        if quotas and not selected_quotas:
+            review_reasons.append("未形成可靠的定额组合")
         if not row["quantityRecognized"]:
             review_reasons.append("未识别到明确工程量")
         if not row["unit"]:
@@ -690,12 +851,13 @@ def calculate(payload: dict) -> dict:
             **row,
             "listCode": (list_item or {}).get("code", ""),
             "listName": (list_item or {}).get("name", ""),
-            "quotaCode": (quota_item or {}).get("code", ""),
-            "quotaName": (quota_item or {}).get("name", ""),
+            "quotaCode": "；".join(entry["code"] for entry in selected_quotas),
+            "quotaName": "；".join(entry["name"] for entry in selected_quotas),
+            "quotaSelections": selected_quotas,
             "confidence": confidence,
             "status": status,
             "reviewReasons": review_reasons,
-            "matchMethod": "AI候选定额复核" if ai_choice else ("编码精确匹配" if source_code in list_by_code or source_code in quota_by_code else "本地相似度匹配"),
+            "matchMethod": "AI多定额组合匹配" if ai_choice else ("编码精确匹配" if source_code in list_by_code or source_code in quota_by_code else "本地相似度匹配"),
             "aiReason": ai_reason,
             "unitLabour": prices["labour"],
             "unitMaterial": prices["material"],
@@ -720,7 +882,8 @@ def calculate(payload: dict) -> dict:
         sensitivity.append({"change": change, "total": round(changed_before_tax * (1 + tax_rate), 2)})
     emit_progress(98, "生成测算结果", "正在汇总报价方案与风险分析")
     return {
-        "source": "AI工程造价系统V2.0本地清单库/定额库",
+        "source": f"{province}{profession}清单库" + ("/定额库" if quotas else "（定额待补充）"),
+        "province": province,
         "profession": profession,
         "taxMode": tax_mode,
         "catalog": {"lists": len(lists), "quotas": len(quotas)},
@@ -740,7 +903,11 @@ def calculate(payload: dict) -> dict:
             "competitive": round(total * 1.02, 2),
         },
         "sensitivity": sensitivity,
-        "limitations": "当前价格库仅覆盖山东建筑工程；其他专业先完成国标清单匹配，价格结果需补充对应地区定额库。AI不可用时系统会自动切换到本地规则，不会中断测算。",
+        "limitations": (
+            "江苏省建筑工程清单库已接入；江苏省定额价格库尚未导入，当前仅提供清单识别与匹配，价格结果为零且不可用于报价。"
+            if province == "江苏省" else
+            "当前价格库仅覆盖山东建筑工程；其他专业先完成清单匹配，价格结果需补充对应地区定额库。"
+        ) + "AI不可用时系统会自动切换到本地规则，不会中断测算。",
     }
 
 
