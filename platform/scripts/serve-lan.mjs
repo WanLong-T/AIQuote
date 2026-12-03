@@ -502,7 +502,7 @@ async function requestBidIntelligenceAgent(question, history = []) {
 10. 默认简洁回答：先直接回答用户最关心的问题，再列不超过5项关键数据；除非用户要求报告，不写冗长背景。
 11. 引用业务事实时应指出公告名称；原文链接由系统在回答下方统一展示。
 12. 用户只有在提示词中明确说明我方公司名称时，才能识别我方，不得自行猜测。
-13. 没有完整评分细则时，禁止使用“决定胜负”“主要变量”“最大淘汰来源”等因果或最高级结论；只能描述“报价高度集中”“资格材料问题对已披露的3家投标人产生了直接影响”。禁止使用“名称具有本地/外地特征”等任何变相地域推断。
+13. 没有完整评分细则时，禁止使用“决定胜负”“主要变量”“竞争关键点”“关键因素”“最大淘汰来源”等因果或最高级结论；只能描述“报价高度集中”“资格材料问题对已披露的投标人产生了直接影响”。禁止使用“名称具有本地/外地特征”等任何变相地域推断。
 14. analytics.competitorRanking 只代表当前项目检索样本，不能称为企业在“整个数据库”的出现次数；企业历史表现只能引用 historicalProfiles，并同时报告 sampleProjects。
 15. “第一中标候选人”不等于已确认“中标人”；只有中标结果公告或工具字段明确 winnerName 时才能称为中标。禁止把候选人第一名简写成“中标”。
 16. 禁止在工具计算结果之外继续派生新比例或区间（例如自行把0.255%换算为±0.13%）。禁止使用“真正差距不在报价”等无证据因果表述。`;
@@ -513,10 +513,11 @@ async function requestBidIntelligenceAgent(question, history = []) {
   ];
   const allEvidence = new Map();
   const usedTools = [];
+  const completedToolCalls = new Map();
   let searchedOnline = false;
   let model = config.model;
   let correctionRequested = false;
-  for (let round = 0; round < 3; round += 1) {
+  for (let round = 0; round < 6; round += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeout * 1000);
     const reply = await fetch(endpoint, {
@@ -545,7 +546,7 @@ async function requestBidIntelligenceAgent(question, history = []) {
       const answer = String(assistant.content || '').trim();
       if (!answer) throw new Error('AI没有返回回答');
       const boundaryViolation = usedTools.length && (
-        /决定胜负|真正(?:的)?差距|最大淘汰来源|名称.{0,12}(?:本地|外地)特征/.test(answer)
+        /决定胜负|真正(?:的)?差距|竞争关键点|关键因素|最大淘汰来源|名称.{0,12}(?:本地|外地)特征/.test(answer)
         || /(?:第一名|第一中标候选人).{0,18}(?:已经?中标|为中标人)/.test(answer)
         || /±\s*\d+(?:\.\d+)?%/.test(answer)
       );
@@ -566,14 +567,19 @@ async function requestBidIntelligenceAgent(question, history = []) {
       const name = call?.function?.name;
       let args = {};
       try { args = JSON.parse(call?.function?.arguments || '{}'); } catch { args = {}; }
-      const result = await executeBidIntelligenceTool(name, args, question);
-      usedTools.push(name);
+      const callKey = `${name}:${JSON.stringify(args)}`;
+      let result = completedToolCalls.get(callKey);
+      if (!result) {
+        result = await executeBidIntelligenceTool(name, args, question);
+        completedToolCalls.set(callKey, result);
+        usedTools.push(name);
+      }
       searchedOnline ||= result.searchedOnline;
       for (const item of result.evidence) allEvidence.set(String(item.id || item.source_url), item);
       messages.push({ role: 'tool', tool_call_id: call.id, name, content: JSON.stringify(result.output) });
     }
   }
-  throw new Error('AI工具调用轮次过多，请缩小问题范围后重试');
+  throw new Error('AI工具调用未能收敛，请缩小问题范围后重试');
 }
 
 function identifyOwnCompany(question) {
@@ -647,6 +653,7 @@ async function requestBidNoticeExtraction(records) {
       thinking: { type: 'disabled' },
       temperature: 0,
       max_tokens: 5000,
+      response_format: { type: 'json_object' },
       messages: [
         {
           role: 'system',
@@ -810,15 +817,26 @@ async function enrichBidNoticeRecords(records) {
     }
   }
   if (fetched.length) {
-    const extraction = await requestBidNoticeExtraction(fetched);
-    const extractedById = new Map(extraction.records.map((item) => [Number(item.id), item]));
-    for (const item of fetched) {
-      const structured = extractedById.get(item.id) || { id: item.id, candidates: [] };
+    try {
+      const extraction = await requestBidNoticeExtraction(fetched);
+      const extractedById = new Map(extraction.records.map((item) => [Number(item.id), item]));
+      for (const item of fetched) {
+        const structured = extractedById.get(item.id) || { id: item.id, candidates: [] };
+        await dbPool.query(
+          `UPDATE bid_intelligence_notice_analysis
+           SET structured_payload = ?, extraction_status = 'completed', ai_model = ?,
+             analyzed_at = NOW(), error_message = NULL WHERE notice_id = ?`,
+          [JSON.stringify(structured), extraction.model, item.id],
+        );
+      }
+    } catch (error) {
+      const extractionError = String(error instanceof Error ? error.message : error).slice(0, 2000);
+      const failedIds = fetched.map((item) => item.id);
       await dbPool.query(
         `UPDATE bid_intelligence_notice_analysis
-         SET structured_payload = ?, extraction_status = 'completed', ai_model = ?,
-           analyzed_at = NOW(), error_message = NULL WHERE notice_id = ?`,
-        [JSON.stringify(structured), extraction.model, item.id],
+         SET extraction_status = 'failed', error_message = ?
+         WHERE notice_id IN (${failedIds.map(() => '?').join(',')})`,
+        [extractionError, ...failedIds],
       );
     }
   }
@@ -3082,8 +3100,18 @@ async function handleApi(request, urlPath, response) {
     }
     return false;
   } catch (error) {
-    console.error('数据库接口异常：', error.message);
-    sendJson(response, 503, { connected: false, message: '数据库暂时不可用' });
+    const databaseCodes = new Set([
+      'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST',
+      'ER_ACCESS_DENIED_ERROR', 'ER_BAD_DB_ERROR', 'ER_NO_SUCH_TABLE',
+    ]);
+    const isDatabaseError = databaseCodes.has(error?.code);
+    console.error(isDatabaseError ? '数据库接口异常：' : '接口处理异常：', error.message);
+    sendJson(response, isDatabaseError ? 503 : 500, {
+      connected: !isDatabaseError,
+      message: isDatabaseError
+        ? '数据库暂时不可用'
+        : '公告分析暂时失败，系统已保留原文数据，请重试',
+    });
     return true;
   }
 }
