@@ -531,25 +531,38 @@ const quotaDbPool = mysql.createPool({
   dateStrings: true,
 });
 
+let quotaSchemaCache = null;
+async function quotaSchemaMode() {
+  if (quotaSchemaCache) return quotaSchemaCache;
+  const [tables] = await quotaDbPool.query("SHOW TABLES LIKE 'quota_resource'");
+  const [columns] = await quotaDbPool.query('SHOW COLUMNS FROM quota_item');
+  quotaSchemaCache = tables.length && columns.some((column) => column.Field === 'project_name')
+    ? 'normalized'
+    : 'json';
+  return quotaSchemaCache;
+}
+
 async function attachProvincialQuotaCatalog(payload) {
   const province = String(payload?.province || '').trim();
   const profession = String(payload?.profession || '').trim();
   if (province !== '江苏省' || profession !== '建筑工程') return payload;
   const [datasets] = await quotaDbPool.query(
     `SELECT id, dataset_name, quota_year, profession FROM quota_dataset
-     WHERE province = ? AND status = 'active' AND profession LIKE ?
-     ORDER BY quota_year DESC, id DESC LIMIT 1`,
+     WHERE province = ? AND profession LIKE ? ORDER BY quota_year DESC, id DESC LIMIT 1`,
     [province, '%建筑%'],
   );
   if (!datasets.length) return payload;
   const dataset = datasets[0];
-  const [rows] = await quotaDbPool.query(
-    `SELECT q.quota_code AS code, q.project_name AS name, q.unit,
-      CONCAT('第', q.chapter_no, '章 > ', q.section_name) AS chapter,
-      q.work_content AS workContent
-     FROM quota_item q WHERE q.dataset_id = ? ORDER BY q.chapter_no, q.quota_code`,
-    [dataset.id],
-  );
+  const mode = await quotaSchemaMode();
+  const [rows] = await quotaDbPool.query(mode === 'json'
+    ? `SELECT q.quota_code AS code, q.project AS name, q.unit,
+        '' AS chapter, q.project AS workContent
+       FROM quota_item q WHERE q.dataset_id = ? ORDER BY q.id`
+    : `SELECT q.quota_code AS code, q.project_name AS name, q.unit,
+        CONCAT('第', q.chapter_no, '章 > ', q.section_name) AS chapter,
+        q.work_content AS workContent
+       FROM quota_item q WHERE q.dataset_id = ? ORDER BY q.chapter_no, q.quota_code`,
+    [dataset.id]);
   return {
     ...payload,
     provincialQuotaDataset: {
@@ -1749,8 +1762,17 @@ async function handleApi(request, urlPath, response) {
       return true;
     }
     if (urlPath === '/api/cost/quota-library/datasets' && request.method === 'GET') {
-      const [rows] = await quotaDbPool.query(
-        `SELECT d.id, d.province, d.quota_year AS quotaYear,
+      const mode = await quotaSchemaMode();
+      const [rows] = await quotaDbPool.query(mode === 'json'
+        ? `SELECT d.id, d.province, d.quota_year AS quotaYear,
+          d.profession, d.dataset_name AS datasetName, CAST(d.quota_year AS CHAR) AS version,
+          'database' AS sourceType, NULL AS sourceFile, 'active' AS status,
+          d.created_at AS createdAt, d.created_at AS updatedAt,
+          COUNT(q.id) AS itemCount,
+          COALESCE(SUM(JSON_LENGTH(q.labor)+JSON_LENGTH(q.material)+JSON_LENGTH(q.machine)),0) AS resourceCount
+         FROM quota_dataset d LEFT JOIN quota_item q ON q.dataset_id = d.id
+         GROUP BY d.id ORDER BY d.province, d.quota_year DESC, d.profession`
+        : `SELECT d.id, d.province, d.quota_year AS quotaYear,
           d.profession, d.dataset_name AS datasetName, d.version,
           d.source_type AS sourceType, d.source_file AS sourceFile,
           d.status, d.created_at AS createdAt, d.updated_at AS updatedAt,
@@ -1759,8 +1781,7 @@ async function handleApi(request, urlPath, response) {
          LEFT JOIN quota_item q ON q.dataset_id = d.id
          LEFT JOIN quota_resource r ON r.quota_item_id = q.id
          GROUP BY d.id
-         ORDER BY d.province, d.quota_year DESC, d.profession`,
-      );
+         ORDER BY d.province, d.quota_year DESC, d.profession`);
       sendJson(response, 200, {
         success: true,
         data: rows.map((row) => ({ ...row, id: Number(row.id), quotaYear: Number(row.quotaYear), itemCount: Number(row.itemCount), resourceCount: Number(row.resourceCount) })),
@@ -1777,25 +1798,32 @@ async function handleApi(request, urlPath, response) {
         sendJson(response, 400, { success: false, message: '请选择要查看的省级定额库' });
         return true;
       }
+      const mode = await quotaSchemaMode();
       const filters = ['q.dataset_id = ?'];
       const values = [datasetId];
       if (keyword) {
-        filters.push('(q.quota_code LIKE ? OR q.project_name LIKE ? OR q.section_name LIKE ? OR q.work_content LIKE ?)');
+        filters.push(mode === 'json'
+          ? '(q.quota_code LIKE ? OR q.project LIKE ?)'
+          : '(q.quota_code LIKE ? OR q.project_name LIKE ? OR q.section_name LIKE ? OR q.work_content LIKE ?)');
         const like = `%${keyword}%`;
-        values.push(like, like, like, like);
+        values.push(...(mode === 'json' ? [like, like] : [like, like, like, like]));
       }
       const where = filters.join(' AND ');
       const [[countRow]] = await quotaDbPool.query(`SELECT COUNT(*) AS total FROM quota_item q WHERE ${where}`, values);
       const offset = (page - 1) * pageSize;
-      const [rows] = await quotaDbPool.query(
-        `SELECT q.id, q.quota_code AS quotaCode, q.chapter_no AS chapterNo,
+      const [rows] = await quotaDbPool.query(mode === 'json'
+        ? `SELECT q.id, q.quota_code AS quotaCode, 0 AS chapterNo,
+          '' AS sectionName, q.project AS projectName, q.project AS workContent,
+          q.unit, q.project, '' AS specialType,
+          JSON_LENGTH(q.labor)+JSON_LENGTH(q.material)+JSON_LENGTH(q.machine) AS resourceCount
+         FROM quota_item q WHERE ${where} ORDER BY q.id LIMIT ? OFFSET ?`
+        : `SELECT q.id, q.quota_code AS quotaCode, q.chapter_no AS chapterNo,
           q.section_name AS sectionName, q.project_name AS projectName,
           q.work_content AS workContent, q.unit, q.project,
           q.special_type AS specialType, COUNT(r.id) AS resourceCount
          FROM quota_item q LEFT JOIN quota_resource r ON r.quota_item_id = q.id
          WHERE ${where} GROUP BY q.id ORDER BY q.chapter_no, q.quota_code LIMIT ? OFFSET ?`,
-        [...values, pageSize, offset],
-      );
+        [...values, pageSize, offset]);
       const total = Number(countRow.total);
       sendJson(response, 200, {
         success: true,
@@ -1807,26 +1835,40 @@ async function handleApi(request, urlPath, response) {
     const quotaResourcesMatch = urlPath.match(/^\/api\/cost\/quota-library\/items\/(\d+)\/resources$/);
     if (quotaResourcesMatch && request.method === 'GET') {
       const quotaItemId = Number(quotaResourcesMatch[1]);
-      const [[item]] = await quotaDbPool.query(
-        `SELECT q.id, q.quota_code AS quotaCode, q.project_name AS projectName,
+      const mode = await quotaSchemaMode();
+      const [[item]] = await quotaDbPool.query(mode === 'json'
+        ? `SELECT q.id, q.quota_code AS quotaCode, q.project AS projectName,
+          q.unit, q.project AS workContent, q.labor, q.material, q.machine,
+          d.province, d.quota_year AS quotaYear, d.profession
+         FROM quota_item q INNER JOIN quota_dataset d ON d.id = q.dataset_id WHERE q.id = ?`
+        : `SELECT q.id, q.quota_code AS quotaCode, q.project_name AS projectName,
           q.unit, q.work_content AS workContent, d.province,
           d.quota_year AS quotaYear, d.profession
          FROM quota_item q INNER JOIN quota_dataset d ON d.id = q.dataset_id WHERE q.id = ?`,
-        [quotaItemId],
-      );
+        [quotaItemId]);
       if (!item) {
         sendJson(response, 404, { success: false, message: '定额记录不存在' });
         return true;
       }
-      const [resources] = await quotaDbPool.query(
+      let resources;
+      if (mode === 'json') {
+        const groups = [['labour', item.labor], ['material', item.material], ['machine', item.machine]];
+        resources = groups.flatMap(([resourceType, entries]) => (Array.isArray(entries) ? entries : []).map((entry, index) => ({
+          id: `${resourceType}-${index}`, resourceType, sortOrder: index,
+          resourceCode: entry['编码'] || null, resourceName: entry['名称'] || '',
+          unit: entry['单位'] || '', consumptionRaw: String(entry['消耗量'] ?? ''),
+          consumptionValue: Number(String(entry['消耗量'] ?? '').replace(/[()]/g, '')) || null,
+          consumptionKind: 'quantity', isQuotaReference: false,
+          referenceQuotaCode: null, referenceMultiplier: null,
+        })));
+      } else [resources] = await quotaDbPool.query(
         `SELECT id, resource_type AS resourceType, sort_order AS sortOrder,
           resource_code AS resourceCode, resource_name AS resourceName,
           unit, consumption_raw AS consumptionRaw, consumption_value AS consumptionValue,
           consumption_kind AS consumptionKind, is_quota_reference AS isQuotaReference,
           reference_quota_code AS referenceQuotaCode, reference_multiplier AS referenceMultiplier
          FROM quota_resource WHERE quota_item_id = ? ORDER BY sort_order, id`,
-        [quotaItemId],
-      );
+        [quotaItemId]);
       sendJson(response, 200, {
         success: true,
         data: {
