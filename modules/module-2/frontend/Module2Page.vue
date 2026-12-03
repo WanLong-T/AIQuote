@@ -265,14 +265,15 @@
               <th>工程量</th>
               <th>匹配清单</th>
               <th>匹配定额</th>
-              <th>置信度</th>
+              <th>清单置信度</th>
+              <th>定额置信度</th>
               <th>状态</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="!result">
-              <td colspan="8" class="empty-row">请先上传清单并开始测算</td>
+              <td colspan="9" class="empty-row">请先上传清单并开始测算</td>
             </tr>
             <tr
               v-for="(item, index) in result?.items || []"
@@ -295,7 +296,13 @@
                 ><small>{{ item.quotaName || '未匹配' }}</small>
               </td>
               <td>
-                {{ item.confidence }}%<small>{{ item.matchMethod }}</small>
+                {{ item.listConfidence ?? item.confidence }}%<small>{{ item.listStatus || item.matchMethod }}</small>
+              </td>
+              <td>
+                <template v-if="item.quotaCode">
+                  {{ item.quotaConfidence ?? item.confidence }}%<small>{{ item.quotaStatus || item.matchMethod }}</small>
+                </template>
+                <template v-else>—<small>未匹配定额</small></template>
               </td>
               <td>
                 <span class="match-status" :class="item.status === '已匹配' ? 'ok' : 'review'">{{
@@ -855,6 +862,10 @@ interface CostItem {
   quotaName: string;
   quotaSelections?: CatalogQuota[];
   confidence: number;
+  listConfidence?: number;
+  quotaConfidence?: number;
+  listStatus?: '已匹配' | '待复核';
+  quotaStatus?: '已匹配' | '待复核' | '未匹配';
   status: string;
   unitLabour: number;
   unitMaterial: number;
@@ -1090,6 +1101,7 @@ const showItemEditor = ref(false),
   editError = ref('');
 const catalogLists = ref<CatalogList[]>([]),
   catalogQuotas = ref<CatalogQuota[]>([]),
+  catalogContext = ref(''),
   catalogLoading = ref(false),
   listSearch = ref(''),
   quotaSearch = ref('');
@@ -1503,10 +1515,12 @@ function hydrateSelectedQuotas() {
   }
 }
 async function loadCatalog() {
-  if (catalogLists.value.length || catalogLoading.value) {
+  const context = `${form.province}|${form.profession}|${form.taxMode}`;
+  if (catalogLists.value.length && catalogQuotas.value.length && catalogContext.value === context) {
     hydrateSelectedQuotas();
     return;
   }
+  if (catalogLoading.value) return;
   catalogLoading.value = true;
   try {
     const response = await fetch('/api/cost/analyze', {
@@ -1528,6 +1542,7 @@ async function loadCatalog() {
       throw new Error(payload.message || '清单库加载失败');
     catalogLists.value = payload.data.lists;
     catalogQuotas.value = payload.data.quotas;
+    catalogContext.value = context;
     hydrateSelectedQuotas();
   } catch (e) {
     editError.value = e instanceof Error ? e.message : '清单库加载失败';
@@ -1562,7 +1577,12 @@ function confirmListPicker() {
   if (!editItem.value.unit && entry.unit) editItem.value.unit = entry.unit;
   showListPicker.value = false;
 }
-function openQuotaPicker() {
+async function openQuotaPicker() {
+  await loadCatalog();
+  if (!catalogQuotas.value.length) {
+    editError.value = '当前省份尚未读取到可选定额，请检查省级定额数据库连接';
+    return;
+  }
   quotaPickerSelections.value = selectedQuotas.value.map((entry) => ({ ...entry }));
   quotaCandidateCodes.value = [];
   quotaRemoveCodes.value = [];
@@ -1649,6 +1669,8 @@ function saveItemEdit() {
       (sum, entry) => sum + Number(entry.unitMachine || 0),
       0,
     );
+    editItem.value.quotaConfidence = 100;
+    editItem.value.quotaStatus = '已匹配';
   } else {
     editItem.value.quotaSelections = [];
     editItem.value.quotaCode = '';
@@ -1656,7 +1678,18 @@ function saveItemEdit() {
     editItem.value.unitLabour = 0;
     editItem.value.unitMaterial = 0;
     editItem.value.unitMachine = 0;
+    editItem.value.quotaConfidence = 0;
+    editItem.value.quotaStatus = '未匹配';
   }
+  const listMatched = Boolean(editItem.value.listCode);
+  const quotaMatched = Boolean(editItem.value.quotaCode);
+  editItem.value.listConfidence = listMatched ? Math.max(72, Number(editItem.value.listConfidence || 0)) : 0;
+  editItem.value.listStatus = listMatched ? '已匹配' : '待复核';
+  editItem.value.confidence = quotaMatched
+    ? Math.min(Number(editItem.value.listConfidence || 0), Number(editItem.value.quotaConfidence || 0))
+    : 0;
+  editItem.value.status = listMatched && quotaMatched ? '已匹配' : '待复核';
+  editItem.value.reviewReasons = listMatched && quotaMatched ? [] : [!listMatched ? '未匹配清单' : '未匹配定额'];
   editItem.value.quantityRecognized = Number.isFinite(Number(editItem.value.quantity));
   editItem.value.subtotal =
     (Number(editItem.value.unitLabour || 0) +

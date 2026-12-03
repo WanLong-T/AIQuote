@@ -824,7 +824,10 @@ def calculate(payload: dict) -> dict:
                 ))
                 quota_scores.append(max(retrieval_score, ai_confidence))
             ai_reason = text(ai_choice.get("reason"))
-        if not selected_quotas and quota_item and not ai_choice:
+        # AI may confidently identify the bill item while omitting a quota.
+        # Keep the best database candidate as a visible, reviewable fallback so
+        # a successful bill match is never presented as a completed quota match.
+        if not selected_quotas and quota_item and quota_score >= 0.35:
             selected_quotas = [quota_contribution(quota_item, tax_mode)]
             quota_scores = [quota_score]
         prices = sum_quota_contributions(selected_quotas)
@@ -854,6 +857,10 @@ def calculate(payload: dict) -> dict:
             "quotaCode": "；".join(entry["code"] for entry in selected_quotas),
             "quotaName": "；".join(entry["name"] for entry in selected_quotas),
             "quotaSelections": selected_quotas,
+            "listConfidence": round(list_score * 100, 1),
+            "quotaConfidence": round(quota_confidence * 100, 1),
+            "listStatus": "已匹配" if list_score >= 0.72 else "待复核",
+            "quotaStatus": "已匹配" if selected_quotas and quota_confidence >= 0.62 else ("待复核" if selected_quotas else "未匹配"),
             "confidence": confidence,
             "status": status,
             "reviewReasons": review_reasons,
