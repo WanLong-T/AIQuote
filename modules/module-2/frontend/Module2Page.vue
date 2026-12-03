@@ -148,29 +148,10 @@
           <div class="panel-heading">
             <h2 class="panel-title"><q-icon name="calculate" />成本测算结果</h2>
             <div v-if="result" class="result-actions">
-              <button
-                class="text-action save-version-action"
-                :disabled="savingVersion"
-                @click="openVersionDialog"
-              >
-                <q-icon name="save" />保存计价版本</button
-              ><button class="text-action" :disabled="exporting" @click="exportReport">
+              <button class="text-action" :disabled="exporting" @click="exportReport">
                 {{ exporting ? '正在生成报表…' : '导出测算明细' }}
               </button>
             </div>
-          </div>
-          <div v-if="result" class="repricing-toolbar">
-            <label><span>审核价格版本</span><select v-model.number="selectedPriceVersionId"><option :value="0">请选择</option><option v-for="item in approvedPriceVersions" :key="item.id" :value="item.id">{{ item.pricePeriod }} · V{{ item.version }} · {{ item.resourceCount }}条</option></select></label>
-            <label><span>定额消耗量版本</span><input v-model.trim="quotaVersion" placeholder="例如：山东2016建筑定额"></label>
-            <button type="button" :disabled="!selectedPriceVersionId||repricing" @click="repriceResult"><q-icon name="price_check" />{{ repricing?'正在重计价…':'按价格版本重计价' }}</button>
-            <p v-if="repricingMessage" :class="repricingMessageType">{{ repricingMessage }}</p>
-          </div>
-          <div v-if="repricingAudit" class="repricing-audit">
-            <article><span>重计价前</span><strong>{{ money(repricingAudit.originalTotal) }}</strong></article>
-            <article><span>重计价后</span><strong>{{ money(repricingAudit.currentTotal) }}</strong></article>
-            <article :class="{negative:repricingAudit.delta<0}"><span>总价差</span><strong>{{ repricingAudit.delta>0?'+':'' }}{{ money(repricingAudit.delta) }}</strong></article>
-            <article><span>变化率</span><strong>{{ repricingAudit.changeRate>0?'+':'' }}{{ repricingAudit.changeRate.toFixed(2) }}%</strong></article>
-            <details v-if="repricingAudit.issues.length"><summary>{{ repricingAudit.issues.length }} 项匹配问题（点击查看）</summary><ul><li v-for="(issue,index) in repricingAudit.issues" :key="index"><b>{{ issue.itemName||'未命名项目' }}</b><span>{{ issue.message }}</span></li></ul></details>
           </div>
           <div class="quote-grid">
             <article class="total-card">
@@ -343,12 +324,6 @@
             ><span>项目特征（系统识别，不可修改）</span
             ><textarea :value="editItem.features" rows="4" readonly></textarea>
           </label>
-          <label class="readonly-field"
-            ><span>来源工作表（不可修改）</span
-            ><input :value="editItem.sourceSheet" readonly /></label
-          ><label class="readonly-field"
-            ><span>原始行号（不可修改）</span><input :value="editItem.sourceRow" readonly
-          /></label>
           <label
             ><span>计量单位</span
             ><select v-model="editItem.unit">
@@ -762,59 +737,6 @@
         </div>
       </section>
     </q-dialog>
-    <q-dialog v-model="showVersionDialog">
-      <form class="ai-config-modal version-modal" @submit.prevent="saveEstimateVersion">
-        <header>
-          <div>
-            <span>COST VERSION</span>
-            <h2>保存计价方案版本</h2>
-            <p>每次保存都会生成新版本，历史测算事实不会被覆盖。</p>
-          </div>
-          <button type="button" @click="showVersionDialog = false"><q-icon name="close" /></button>
-        </header>
-        <div class="config-fields">
-          <label class="wide"
-            ><span>项目名称</span
-            ><input v-model.trim="versionForm.projectName" required placeholder="请输入项目名称"
-          /></label>
-          <label
-            ><span>标段编号</span
-            ><input v-model.trim="versionForm.sectionCode" required placeholder="例如：一标段"
-          /></label>
-          <label><span>招标轮次</span><input v-model.trim="versionForm.bidRound" required /></label>
-          <label
-            ><span>方案类型</span
-            ><select v-model="versionForm.scenarioType">
-              <option value="baseline">基础测算</option>
-              <option value="break_even">保本方案</option>
-              <option value="regular">常规报价</option>
-              <option value="competitive">竞争报价</option>
-              <option value="final">最终审核报价</option>
-            </select></label
-          >
-          <label><span>操作人</span><input v-model.trim="versionForm.createdBy" required /></label>
-          <label class="wide"
-            ><span>版本说明</span
-            ><textarea
-              v-model.trim="versionForm.changeReason"
-              rows="3"
-              required
-              placeholder="说明本版本的价格来源、调整内容或保存原因"
-            ></textarea>
-          </label>
-        </div>
-        <p v-if="versionMessage" class="config-message" :class="versionMessageType">
-          {{ versionMessage }}
-        </p>
-        <footer>
-          <span></span><span></span
-          ><button class="secondary" type="button" @click="showVersionDialog = false">取消</button
-          ><button class="primary" type="submit" :disabled="savingVersion">
-            {{ savingVersion ? '正在保存…' : '保存新版本' }}
-          </button>
-        </footer>
-      </form>
-    </q-dialog>
   </q-page>
 </template>
 
@@ -939,8 +861,6 @@ interface ProvincialQuotaResource {
 interface ResourcePriceRow{resourceCode:string;resourceName:string;resourceType:'labour'|'material'|'machine';specification:string;unit:string;unitPrice:number;taxIncluded:boolean;taxRate:number;evidenceReference:string}
 interface ResourcePriceVersion{id:number;province:string;city:string;pricePeriod:string;version:number;sourceType:string;sourceReference:string;taxBasis:string;status:string;resourceCount:number;createdBy:string;createdAt:string}
 interface QuotaConsumptionRow{quotaCode:string;resourceCode:string;resourceName:string;resourceType:'labour'|'material'|'machine';unit:string;consumption:number;sourceReference:string}
-interface RepricingIssue{itemName?:string;message:string;type?:string;quotaCode?:string;resourceCode?:string}
-interface RepricingAudit{priceVersionId:number;pricePeriod:string;version:number;sourceReference:string;quotaVersion:string;originalTotal:number;currentTotal:number;delta:number;changeRate:number;repricedCount:number;totalCount:number;issues:RepricingIssue[]}
 const professions = ['建筑工程', '安装工程', '市政工程', '矿山工程', '园林绿化工程'];
 const form = reactive({
   profession: '建筑工程',
@@ -1026,23 +946,9 @@ const quotaProvinceGroups=computed(()=>Array.from(new Set(quotaDatasets.value.ma
 }));
 const showPriceManager=ref(false),priceFile=ref<File|null>(null),previewingPrices=ref(false),submittingPrices=ref(false),pricePreview=ref<ResourcePriceRow[]>([]),priceWarnings=ref<string[]>([]),priceVersions=ref<ResourcePriceVersion[]>([]),priceReviewer=ref(''),priceMessage=ref(''),priceMessageType=ref<'success'|'error'|''>('');
 const priceForm=reactive({province:'山东省',city:'',pricePeriod:new Date().toISOString().slice(0,7),sourceType:'official',sourceReference:'',taxBasis:'一般计税',createdBy:''});
-const selectedPriceVersionId=ref(0),quotaVersion=ref(''),repricing=ref(false),repricingMessage=ref(''),repricingMessageType=ref<'success'|'error'|''>('');
-const repricingAudit=ref<RepricingAudit|null>(null);
-const approvedPriceVersions=computed(()=>priceVersions.value.filter(item=>item.status==='approved'&&item.province===form.province&&item.taxBasis===form.taxMode));
+const quotaVersion=ref('');
 const consumptionFile=ref<File|null>(null),consumptionPreview=ref<QuotaConsumptionRow[]>([]),previewingConsumptions=ref(false),submittingConsumptions=ref(false),consumptionMessage=ref(''),consumptionMessageType=ref<'success'|'error'|''>('');
 const consumptionForm=reactive({quotaVersion:'',sourceReference:''});
-const showVersionDialog = ref(false),
-  savingVersion = ref(false),
-  versionMessage = ref(''),
-  versionMessageType = ref<'success' | 'error' | ''>('');
-const versionForm = reactive({
-  projectName: '',
-  sectionCode: '',
-  bidRound: '1',
-  scenarioType: 'baseline',
-  createdBy: '',
-  changeReason: '首次保存计价测算结果',
-});
 const progress = reactive({ percent: 0, stage: '准备任务', detail: '正在准备清单文件' });
 const progressSteps = [
   { label: '读取清单文件', at: 8 },
@@ -1147,7 +1053,7 @@ const filteredLists = computed(() =>
   filterCatalog(catalogLists.value, listSearch.value).slice(0, 200),
 );
 const filteredQuotas = computed(() =>
-  filterCatalog(catalogQuotas.value, quotaSearch.value).slice(0, 200),
+  filterCatalog(catalogQuotas.value, quotaSearch.value),
 );
 const quotaResourceRows = computed(() =>
   selectedQuotas.value
@@ -1306,12 +1212,10 @@ async function saveAiConfig() {
 function selectFile(e: Event) {
   selectedFile.value = (e.target as HTMLInputElement).files?.[0] || null;
   result.value = null;
-  repricingAudit.value = null;
   errorMessage.value = '';
 }
 function handleCatalogChange() {
   result.value = null;
-  repricingAudit.value = null;
   catalogLists.value = [];
   catalogQuotas.value = [];
   errorMessage.value = catalogAvailable.value
@@ -1384,23 +1288,6 @@ async function reviewPriceVersion(id:number,approved:boolean){if(!priceReviewer.
 function selectConsumptionFile(event:Event){consumptionFile.value=(event.target as HTMLInputElement).files?.[0]||null;consumptionPreview.value=[];consumptionMessage.value=''}
 async function previewConsumptions(){if(!consumptionFile.value||previewingConsumptions.value)return;previewingConsumptions.value=true;consumptionMessage.value='';try{const response=await fetch('/api/cost/quota-consumptions/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fileName:consumptionFile.value.name,fileBase64:await encode(consumptionFile.value)})});const payload=await response.json() as {success?:boolean;message?:string;data?:{consumptions:QuotaConsumptionRow[];warnings:string[]}};if(!response.ok||!payload.success||!payload.data)throw new Error(payload.message||'消耗量文件解析失败');consumptionPreview.value=payload.data.consumptions;consumptionMessage.value=`已识别 ${consumptionPreview.value.length} 条消耗量，确认定额版本和来源后导入`;consumptionMessageType.value='success'}catch(error){consumptionPreview.value=[];consumptionMessage.value=error instanceof Error?error.message:'消耗量文件解析失败';consumptionMessageType.value='error'}finally{previewingConsumptions.value=false}}
 async function submitConsumptions(){if(!consumptionPreview.value.length||submittingConsumptions.value)return;if(!consumptionForm.quotaVersion||!consumptionForm.sourceReference){consumptionMessage.value='定额版本和来源依据不能为空';consumptionMessageType.value='error';return}submittingConsumptions.value=true;try{const response=await fetch('/api/cost/quota-consumptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({province:form.province,profession:form.profession,...consumptionForm,consumptions:consumptionPreview.value})});const payload=await response.json() as {success?:boolean;message?:string};if(!response.ok||!payload.success)throw new Error(payload.message||'消耗量导入失败');quotaVersion.value=consumptionForm.quotaVersion;consumptionMessage.value=payload.message||'消耗量导入成功';consumptionMessageType.value='success';consumptionPreview.value=[];consumptionFile.value=null}catch(error){consumptionMessage.value=error instanceof Error?error.message:'消耗量导入失败';consumptionMessageType.value='error'}finally{submittingConsumptions.value=false}}
-async function repriceResult(){
-  if(!result.value||!selectedPriceVersionId.value||repricing.value)return;
-  repricing.value=true;repricingMessage.value='';
-  const originalTotal=Number(result.value.summary.total||0);
-  try{
-    const response=await fetch('/api/cost/reprice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({priceVersionId:selectedPriceVersionId.value,province:form.province,profession:form.profession,quotaVersion:quotaVersion.value,taxBasis:form.taxMode,rates:{manageRate:form.manageRate,profitRate:form.profitRate,taxRate:form.taxRate},items:result.value.items})});
-    const payload=await response.json() as {success?:boolean;message?:string;data?:{items:CostItem[];summary:Record<string,number>;issues:RepricingIssue[];repricedCount:number;totalCount:number;priceVersion:{version:number;pricePeriod:string;sourceReference:string}}};
-    if(!response.ok||!payload.success||!payload.data)throw new Error(payload.message||'重计价失败');
-    result.value.items=payload.data.items;Object.assign(result.value.summary,payload.data.summary);
-    result.value.quotes={breakEven:result.value.summary.total,regular:result.value.summary.total*1.05,competitive:result.value.summary.total*1.02};
-    result.value.sensitivity=[-10,-5,0,5,10].map(change=>({change,total:result.value!.summary.total+result.value!.summary.material*change/100}));
-    const currentTotal=Number(result.value.summary.total||0),delta=currentTotal-originalTotal;
-    repricingAudit.value={priceVersionId:selectedPriceVersionId.value,pricePeriod:payload.data.priceVersion.pricePeriod,version:payload.data.priceVersion.version,sourceReference:payload.data.priceVersion.sourceReference,quotaVersion:quotaVersion.value,originalTotal,currentTotal,delta,changeRate:originalTotal?delta/originalTotal*100:0,repricedCount:payload.data.repricedCount,totalCount:payload.data.totalCount,issues:payload.data.issues};
-    repricingMessage.value=`已按${payload.data.priceVersion.pricePeriod} V${payload.data.priceVersion.version}重计价：${payload.data.repricedCount}/${payload.data.totalCount}项成功，${payload.data.issues.length}项问题待复核`;
-    repricingMessageType.value=payload.data.issues.length?'error':'success';
-  }catch(error){repricingMessage.value=error instanceof Error?error.message:'重计价失败';repricingMessageType.value='error'}finally{repricing.value=false}
-}
 async function analyze() {
   if (!selectedFile.value) return;
   if (!catalogAvailable.value) {
@@ -1743,54 +1630,6 @@ async function exportReport() {
     errorMessage.value = e instanceof Error ? e.message : '报表生成失败';
   } finally {
     exporting.value = false;
-  }
-}
-function openVersionDialog() {
-  versionMessage.value = '';
-  versionMessageType.value = '';
-  if (!versionForm.projectName && selectedFile.value)
-    versionForm.projectName = selectedFile.value.name.replace(/\.[^.]+$/, '');
-  showVersionDialog.value = true;
-}
-async function saveEstimateVersion() {
-  if (!result.value || savingVersion.value) return;
-  savingVersion.value = true;
-  versionMessage.value = '';
-  try {
-    const response = await fetch('/api/cost/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...versionForm,
-        province: form.province,
-        profession: form.profession,
-        taxBasis: form.taxMode,
-        sourceFileName: selectedFile.value?.name || result.value.source,
-        aiModel: result.value.ai.model,
-        rates: { manageRate: form.manageRate, profitRate: form.profitRate, taxRate: form.taxRate },
-        savedContext: {
-          catalog: result.value.catalog,
-          ai: result.value.ai,
-          limitations: result.value.limitations,
-          repricing: repricingAudit.value,
-        },
-        result: result.value,
-      }),
-    });
-    const payload = (await response.json()) as {
-      success?: boolean;
-      message?: string;
-      version?: number;
-    };
-    if (!response.ok || !payload.success) throw new Error(payload.message || '计价版本保存失败');
-    versionMessage.value = payload.message || `已保存版本 V${payload.version}`;
-    versionMessageType.value = 'success';
-    versionForm.changeReason = '基于上一版本形成新的计价测算结果';
-  } catch (e) {
-    versionMessage.value = e instanceof Error ? e.message : '计价版本保存失败';
-    versionMessageType.value = 'error';
-  } finally {
-    savingVersion.value = false;
   }
 }
 </script>
