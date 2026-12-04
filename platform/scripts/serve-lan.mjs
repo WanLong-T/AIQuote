@@ -1921,6 +1921,27 @@ async function handleApi(request, urlPath, response) {
       });
       return true;
     }
+    const reviewDeleteMatch = urlPath.match(/^\/api\/results\/review-projects\/([^/]+)$/);
+    if (reviewDeleteMatch && request.method === 'DELETE') {
+      const projectId = decodeURIComponent(reviewDeleteMatch[1]);
+      const [[reviewProject]] = await dbPool.query(
+        'SELECT id FROM tender_review_project WHERE project_id=?',
+        [projectId],
+      );
+      if (!reviewProject) {
+        sendJson(response, 404, { message: '复盘项目不存在或已删除' });
+        return true;
+      }
+      // Delete only the review workspace. Source announcements, the project
+      // master and their evidence links remain available for re-adding later.
+      await dbPool.query('DELETE FROM tender_review_project WHERE project_id=?', [projectId]);
+      sendJson(response, 200, {
+        success: true,
+        projectId,
+        message: '复盘项目已删除，原始公告数据已保留',
+      });
+      return true;
+    }
     const reviewContextMatch = urlPath.match(/^\/api\/results\/review-projects\/([^/]+)\/context$/);
     if (reviewContextMatch && request.method === 'GET') {
       const projectId = decodeURIComponent(reviewContextMatch[1]);
