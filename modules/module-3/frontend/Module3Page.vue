@@ -27,7 +27,7 @@
       </div>
       <div class="review-overview">
         <article><span>项目状态</span><b :class="`review-state ${reviewState.toLowerCase()}`">{{ reviewStateLabel(reviewState) }}</b></article>
-        <article><span>复盘完成度</span><b>{{ reviewProgress }}%</b><i><em :style="{ width: `${reviewProgress}%` }"></em></i></article>
+        <article><span>项目数据完整度</span><b>{{ reviewProgress }}%</b><i><em :style="{ width: `${reviewProgress}%` }"></em></i></article>
         <article><span>统一项目ID</span><b>{{ currentReviewProject?.projectId || '尚未选择' }}</b></article>
       </div>
     </section>
@@ -49,6 +49,7 @@
         </section>
 
         <template v-else>
+          <div v-if="activeAgentLimitations.length" class="agent-limitation"><q-icon name="warning" /><span>当前缺少{{ activeAgentLimitations.join('、') }}数据，本智能体只能进行部分分析。</span></div>
           <section v-if="activeAgent === 'project'" class="tech-panel agent-panel">
             <div class="panel-heading"><div><h2 class="panel-title"><q-icon name="fact_check" />项目解析智能体</h2><p>确认公告归并后的项目事实；确认后才进入正式复盘数据。</p></div><span class="panel-meta">{{ currentReviewProject.projectId }}</span></div>
             <div class="form-grid review-facts">
@@ -108,15 +109,15 @@
       <aside class="project-context tech-panel">
         <div class="panel-heading"><h2 class="panel-title"><q-icon name="description" />当前项目上下文</h2></div>
         <dl><template v-for="item in contextItems" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value || '待补充' }}</dd></template></dl>
-        <div class="context-evidence"><h3>证据与文件</h3><article><q-icon name="campaign"/><div><b>关联公告</b><span>{{ currentReviewProject?.sourceNoticeIds?.length || 0 }} 条</span></div></article><article><q-icon name="history"/><div><b>事实版本</b><span>{{ versions.length }} 个</span></div></article><article><q-icon name="verified"/><div><b>已确认原因</b><span>{{ confirmedCauseCount }} 条</span></div></article></div>
+        <div class="context-evidence"><h3>证据与文件</h3><p class="evidence-total">项目关联公告 {{ projectContextData?.notices?.length || currentReviewProject?.noticeCount || 0 }} 条</p><article v-for="group in projectEvidence" :key="group.type" :class="{missing:!group.count}"><q-icon :name="group.count?'check_circle':'cancel'"/><div><b>{{ group.label }}</b><span>{{ group.count }} 条</span></div><span v-if="group.notices?.length" class="evidence-links"><a v-for="(notice,index) in group.notices" :key="notice.id" :href="notice.sourceUrl" target="_blank">原文{{ Number(index)+1 }}</a></span></article><article><q-icon name="history"/><div><b>事实版本</b><span>{{ versions.length }} 个</span></div></article><article><q-icon name="verified"/><div><b>待核验字段冲突</b><span>{{ projectContextData?.conflicts?.length || 0 }} 条</span></div></article></div>
       </aside>
     </div>
 
-    <div v-if="projectSelectorOpen" class="modal-mask" @click.self="projectSelectorOpen=false"><section class="selector-modal"><header><div><span>REVIEW PROJECT LIBRARY</span><h2>选择复盘项目</h2></div><button @click="projectSelectorOpen=false"><q-icon name="close"/></button></header><div class="selector-filters"><input v-model="projectFilters.keyword" placeholder="搜索项目名称 / 项目编号 / 标段编号" @keyup.enter="loadReviewProjects"/><select v-model="projectFilters.province"><option value="">全部地区</option><option value="江苏省">江苏省</option><option value="山东省">山东省</option></select><input v-model="projectFilters.specialty" placeholder="工程专业"/><input v-model="projectFilters.evaluationMethod" placeholder="评标办法"/><select v-model="projectFilters.reviewStatus"><option value="">全部状态</option><option value="DRAFT">待复盘</option><option value="SAVED">复盘中</option><option value="COMPLETED">已完成复盘</option></select><select v-model="projectFilters.ourCompany"><option value="">是否我方参与</option><option value="yes">我方参与</option><option value="no">未标记我方</option></select><button class="primary" @click="loadReviewProjects">查询</button></div><div class="project-results"><button v-for="project in reviewProjects" :key="project.projectId" :class="{active:project.projectId===currentReviewProject?.projectId}" @click="chooseReviewProject(project)"><div><b>{{ project.projectName }}</b><span>{{ project.projectCode || project.projectId }}</span><small>{{ project.province || '地区待补充' }} · {{ project.city || '城市待补充' }} · {{ project.specialty || '专业待补充' }}</small></div><div><span>开标：{{ project.bidOpenDate || '待补充' }}</span><span>评标：{{ project.evaluationMethod || '待补充' }}</span><em :class="project.reviewStatus.toLowerCase()">{{ reviewStateLabel(project.reviewStatus) }}</em></div></button><div v-if="!reviewProjects.length" class="empty">复盘项目库暂无匹配项目</div></div><footer><button class="link-button" @click="projectSelectorOpen=false;newProjectOpen=true"><q-icon name="add"/>新建复盘项目</button><span>共 {{ reviewProjects.length }} 个项目</span></footer></section></div>
+    <div v-if="projectSelectorOpen" class="modal-mask" @click.self="projectSelectorOpen=false"><section class="selector-modal"><header><div><span>REVIEW PROJECT LIBRARY</span><h2>选择复盘项目</h2></div><button @click="projectSelectorOpen=false"><q-icon name="close"/></button></header><div class="selector-filters"><input v-model="projectFilters.keyword" placeholder="搜索项目名称 / 项目编号 / 标段编号" @keyup.enter="loadReviewProjects"/><select v-model="projectFilters.province"><option value="">全部地区</option><option value="江苏省">江苏省</option><option value="山东省">山东省</option></select><input v-model="projectFilters.specialty" placeholder="工程专业"/><input v-model="projectFilters.evaluationMethod" placeholder="评标办法"/><select v-model="projectFilters.reviewStatus"><option value="">全部状态</option><option value="DRAFT">待复盘</option><option value="SAVED">复盘中</option><option value="COMPLETED">已完成复盘</option></select><select v-model="projectFilters.ourCompany"><option value="">是否我方参与</option><option value="yes">我方参与</option><option value="no">未标记我方</option></select><button class="primary" @click="loadReviewProjects">查询</button></div><div class="project-results"><button v-for="project in reviewProjects" :key="project.projectId" :class="{active:project.projectId===currentReviewProject?.projectId}" @click="chooseReviewProject(project)"><div><b>{{ project.projectName }}</b><span>{{ project.projectCode || project.projectId }}</span><small>{{ project.province || '地区待补充' }} · {{ project.city || '城市待补充' }} · {{ project.specialty || '专业待补充' }}</small></div><div><span>{{ project.dataCompleteness >= 70 ? '可复盘' : '资料不完整' }}</span><span>关联公告 {{ project.noticeCount }} 条</span><span>完整度 {{ project.dataCompleteness }}%</span><em :class="project.reviewStatus.toLowerCase()">{{ reviewStateLabel(project.reviewStatus) }}</em></div></button><div v-if="!reviewProjects.length" class="empty">复盘项目库暂无匹配项目</div></div><footer><button class="link-button" @click="projectSelectorOpen=false;newProjectOpen=true"><q-icon name="add"/>新建复盘项目</button><span>共 {{ reviewProjects.length }} 个项目</span></footer></section></div>
 
     <div v-if="newProjectOpen" class="modal-mask" @click.self="newProjectOpen=false"><section class="new-project-modal"><header><h2>新建复盘项目</h2><button @click="newProjectOpen=false"><q-icon name="close"/></button></header><p>用于企业内部项目、历史项目、邀标项目或数据缺失项目。</p><div class="form-grid"><label class="wide"><span>项目名称 *</span><input v-model="newProject.projectName"/></label><label><span>项目编号</span><input v-model="newProject.projectCode"/></label><label><span>标段编号</span><input v-model="newProject.sectionCode"/></label><label><span>省份</span><input v-model="newProject.province"/></label><label><span>城市</span><input v-model="newProject.city"/></label><label><span>工程专业</span><input v-model="newProject.specialty"/></label><label><span>评标办法</span><input v-model="newProject.evaluationMethod"/></label><label><span>开标日期</span><input v-model="newProject.bidOpenDate" type="date"/></label><label><span>招标控制价</span><input v-model.number="newProject.controlPrice" type="number"/></label><label><span>是否我方参与</span><select v-model="newProject.ourCompanyInvolved"><option :value="true">是</option><option :value="false">否/未知</option></select></label></div><footer><button class="secondary" @click="newProjectOpen=false">取消</button><button class="primary" @click="createReviewProject">创建草稿</button></footer></section></div>
 
-    <div v-if="dataSourceOpen" class="modal-mask" @click.self="dataSourceOpen=false"><section class="datasource-modal"><header><div><span>DATA SOURCE CENTER</span><h2>数据源中心</h2></div><button @click="dataSourceOpen=false"><q-icon name="close"/></button></header><div class="source-card"><i :class="{online:!intelligence.source?.last_error}"></i><div><b>{{ intelligence.source?.source_name || '江苏省公共资源交易平台' }}</b><span>最近同步：{{ intelligence.source?.last_success_at || '尚未同步' }}</span></div><strong>{{ intelligence.summary.total || 0 }} 条公告 / 今日 {{ intelligence.summary.today || 0 }} 条</strong><button class="primary" :disabled="scanning" @click="scanNotices">{{ scanning?'同步中':'同步最新' }}</button></div><div class="feed-toolbar"><input v-model="listKeyword" placeholder="筛选项目、地区或公告内容" @keyup.enter="applyNoticeFilter"/><button @click="applyNoticeFilter"><q-icon name="search"/>筛选</button></div><div class="notice-feed"><article v-for="item in intelligence.notices" :key="item.id"><div><span class="notice-tag">{{ item.notice_type==='candidate'?'候选人公示':'中标结果' }}</span><b>{{ item.title }}</b><small>{{ item.region || '江苏省' }} · {{ item.published_at }}</small></div><p>{{ item.content_excerpt || '等待读取公告详情' }}</p><div class="notice-actions"><a :href="item.source_url" target="_blank">查看原文</a><button @click="addNoticeToReview(item.id)">加入复盘</button></div></article></div><footer><button :disabled="intelligence.pagination.page<=1" @click="changeNoticePage(-1)">上一页</button><span>{{ intelligence.pagination.page }} / {{ intelligence.pagination.pages }} 页</span><button :disabled="intelligence.pagination.page>=intelligence.pagination.pages" @click="changeNoticePage(1)">下一页</button></footer></section></div>
+    <div v-if="dataSourceOpen" class="modal-mask" @click.self="dataSourceOpen=false"><section class="datasource-modal"><header><div><span>DATA SOURCE CENTER</span><h2>数据源中心</h2></div><button @click="dataSourceOpen=false"><q-icon name="close"/></button></header><div class="source-card"><i :class="{online:!intelligence.source?.last_error}"></i><div><b>{{ intelligence.source?.source_name || '江苏省公共资源交易平台' }}</b><span>最近同步：{{ intelligence.source?.last_success_at || '尚未同步' }}</span></div><strong>{{ intelligence.summary.total || 0 }} 条公告 / 今日 {{ intelligence.summary.today || 0 }} 条</strong><button class="primary" :disabled="scanning" @click="scanNotices">{{ scanning?'同步中':'同步最新' }}</button></div><div class="feed-toolbar"><input v-model="listKeyword" placeholder="筛选项目、地区或公告内容" @keyup.enter="applyNoticeFilter"/><button @click="applyNoticeFilter"><q-icon name="search"/>筛选</button></div><div class="notice-feed"><article v-for="item in intelligence.notices" :key="item.id"><div><span class="notice-tag">{{ noticeTypeLabel(item) }}</span><b>{{ item.title }}</b><small>{{ item.region || '江苏省' }} · {{ item.published_at }}</small></div><p>{{ item.content_excerpt || '等待读取公告详情' }}</p><div class="notice-actions"><a :href="item.source_url" target="_blank">查看原文</a><button @click="addNoticeToReview(item.id)">归并到项目</button></div></article></div><footer><button :disabled="intelligence.pagination.page<=1" @click="changeNoticePage(-1)">上一页</button><span>{{ intelligence.pagination.page }} / {{ intelligence.pagination.pages }} 页</span><button :disabled="intelligence.pagination.page>=intelligence.pagination.pages" @click="changeNoticePage(1)">下一页</button></footer></section></div>
 
     <button class="floating-ai" @click="toggleChat"><q-icon name="smart_toy"/><span>AI助手</span></button>
     <section v-if="chatOpen" class="floating-chat" :style="chatWindowStyle"><header @pointerdown="startChatDrag"><div><q-icon name="smart_toy"/><b>投标智能决策助手</b><small>{{ currentReviewProject?.projectName || '通用问答' }}</small></div><button @pointerdown.stop @click="chatOpen=false"><q-icon name="close"/></button></header><div ref="chatBody" class="chat-body"><div v-if="!chatMessages.length" class="chat-welcome"><b>可询问当前复盘项目</b><button @click="useQuestion('为什么这个项目没中？')">为什么没中？</button><button @click="useQuestion('分析主要失分项')">主要失分项</button><button @click="useQuestion('找相似历史项目')">相似项目</button></div><div v-for="(item,index) in chatMessages" :key="index" class="chat-message" :class="item.role"><span>{{ item.role==='user'?'我':'AI' }}</span><div><div v-if="item.role==='assistant'" class="assistant-content" v-html="renderMarkdown(item.content)"></div><p v-else>{{ item.content }}</p></div></div><div v-if="chatting" class="chat-message assistant"><span>AI</span><div>正在分析当前项目上下文…</div></div></div><div class="chat-input"><textarea v-model="chatQuestion" placeholder="询问当前项目或通用问题" @keydown.ctrl.enter.prevent="askIntelligence"></textarea><button :disabled="chatting||!chatQuestion.trim()" @click="askIntelligence"><q-icon name="arrow_upward"/></button></div></section>
@@ -214,6 +215,7 @@ const projectSelectorOpen = ref(false),
   newProjectOpen = ref(false),
   dataSourceOpen = ref(false),
   chatOpen = ref(false),
+  projectContextData = ref<any | null>(null),
   reviewProjects = ref<any[]>([]),
   currentReviewProject = ref<any | null>(null),
   projectCode = ref(''),
@@ -324,7 +326,7 @@ const winnerDiscountRate = computed(() => {
   return control > 0 && value > 0 ? ((control - value) / control) * 100 : null;
 });
 const reviewState = computed(() => currentReviewProject.value?.reviewStatus || 'DRAFT');
-const reviewProgress = computed(() => Number(currentReviewProject.value?.progress || 0));
+const reviewProgress = computed(() => Number(projectContextData.value?.completeness?.percentage ?? currentReviewProject.value?.dataCompleteness ?? 0));
 const scoreTotals = computed(() => {
   const ourName = ours.value?.bidderName;
   const winnerName = winner.value?.bidderName;
@@ -347,6 +349,8 @@ const agents = computed(() => [
   { key: 'history', label: '历史对标智能体', description: '相似项目与竞争画像', status: activeAgent.value === 'history' ? 'doing' : 'idle' },
   { key: 'action', label: '整改与知识智能体', description: '整改闭环与知识审核', status: knowledgeRequests.value.some((x) => x.status === 'pending') ? 'review' : form.improvements.length ? 'doing' : 'idle' },
 ]);
+const activeAgentLimitations = computed(() => projectContextData.value?.agentLimitations?.[activeAgent.value] || []);
+const projectEvidence = computed(() => projectContextData.value?.evidence || []);
 const contextItems = computed(() => [
   { label: '项目名称', value: form.projectName || currentReviewProject.value?.projectName },
   { label: '招标人', value: tenderer.value },
@@ -464,6 +468,11 @@ function selectAgent(key: string) {
   activeAgent.value = key;
   if (currentReviewProject.value) currentReviewProject.value.activeAgent = key;
 }
+const noticeTypeLabel = (item: any) => ({
+  tender: '招标公告', prequalification: '资格预审公告', tender_document: '招标文件',
+  control_price: '最高限价公告', clarification: '答疑/澄清/更正公告', opening: '开标记录',
+  evaluation: '评标结果', candidate: '中标候选人公示', result: '中标结果公告', other: '其他公告',
+} as Record<string,string>)[item.notice_type] || (/候选人/.test(item.title || '') ? '中标候选人公示' : /招标公告/.test(item.title || '') ? '招标公告' : /开标/.test(item.title || '') ? '开标记录' : /限价|控制价/.test(item.title || '') ? '最高限价公告' : /澄清|更正|答疑/.test(item.title || '') ? '答疑/澄清/更正公告' : /中标/.test(item.title || '') ? '中标结果公告' : '其他公告');
 function addBid() {
   form.bids.push(blankBid());
 }
@@ -554,6 +563,12 @@ async function chooseReviewProject(project: any) {
   projectSelectorOpen.value = false;
   projectCode.value = project.projectCode || '';
   evaluationMethod.value = project.evaluationMethod || '';
+  tenderer.value = project.tenderer || '';
+  projectContextData.value = null;
+  const contextResponse = await fetch(`/api/results/review-projects/${encodeURIComponent(project.projectId)}/context`);
+  const context = await contextResponse.json();
+  if (!contextResponse.ok) throw Error(context.message || '读取统一项目事实失败');
+  projectContextData.value = context;
   if (project.resultCaseId) {
     await loadCase(project.resultCaseId);
   } else {
@@ -573,6 +588,28 @@ async function chooseReviewProject(project: any) {
       scope: { ...blank().scope, ...(snapshot.scope || {}), sectionCode: snapshot.scope?.sectionCode || project.sectionCode || '' },
       bids: snapshot.bids?.length ? snapshot.bids : blank().bids,
     });
+  }
+  const fact = context.fact || {};
+  form.projectName = fact.projectName || form.projectName;
+  projectCode.value = fact.projectCode || projectCode.value;
+  form.scope.sectionCode = fact.sectionCode || form.scope.sectionCode;
+  tenderer.value = fact.tenderer || tenderer.value;
+  form.province = fact.region || form.province;
+  form.city = fact.city || form.city;
+  form.profession = fact.industry || form.profession;
+  form.projectType = fact.projectType || form.projectType;
+  evaluationMethod.value = fact.evaluationMethod || evaluationMethod.value;
+  form.controlPrice = Number(fact.controlPrice || form.controlPrice || 0);
+  form.openingDate = String(fact.bidOpeningDate || form.openingDate || '').slice(0, 10);
+  if (Array.isArray(fact.candidates) && fact.candidates.length) {
+    form.bids = fact.candidates.map((candidate: any) => ({
+      localId: id(), bidderName: candidate.bidderName || '',
+      quotedPrice: Number(candidate.quotedPrice || 0), correctedPrice: Number(candidate.correctedPrice || 0),
+      evaluatedPrice: Number(candidate.evaluatedPrice || 0),
+      validity: candidate.validity || 'valid', candidateRank: Number(candidate.rank || candidate.candidateRank || 0),
+      isOurs: Boolean(candidate.isOurs),
+      isWinner: Boolean(candidate.isWinner || (fact.winnerName && candidate.bidderName === fact.winnerName)),
+    }));
   }
 }
 async function createReviewProject() {
@@ -629,6 +666,8 @@ async function saveReviewState(status: 'DRAFT' | 'SAVED' | 'COMPLETED') {
     currentReviewProject.value.progress = body.progress;
     currentReviewProject.value.reviewSnapshot = { ...form };
     await loadReviewProjects();
+    const contextResponse = await fetch(`/api/results/review-projects/${encodeURIComponent(currentReviewProject.value.projectId)}/context`);
+    if (contextResponse.ok) projectContextData.value = await contextResponse.json();
     notify(body.message);
   } catch (error) {
     notify(error instanceof Error ? error.message : '保存复盘失败', 'error');
@@ -1863,13 +1902,14 @@ textarea {
 .agent-status{padding:3px 6px;font-size:11px;white-space:nowrap;border:1px solid}.agent-status.completed{color:#55e9ae}.agent-status.doing{color:#52d1ff}.agent-status.idle{color:#6988a2}.agent-status.review{color:#ffc65b}
 .agent-help{margin:14px;padding:12px;border:1px dashed #245c86;color:#769fbe;display:flex;gap:8px}.agent-help p{margin:0;font-size:12px;line-height:1.65}
 .agent-workspace{display:flex;min-width:0;min-height:650px;flex-direction:column}.agent-workspace>.tech-panel{flex:1;box-sizing:border-box}.agent-panel{min-height:650px}.agent-panel .panel-heading{align-items:flex-start}.agent-panel .panel-heading p{margin:5px 0 0;color:#6f9cc0;font-size:13px}
+.agent-limitation{display:flex;align-items:center;gap:9px;padding:11px 14px;margin-bottom:10px;color:#ffd277;background:#4a340d;border:1px solid #8f671d;font-size:13px;line-height:1.5}.agent-limitation .q-icon{font-size:20px}
 .empty-project{min-height:650px;display:grid;place-content:center;justify-items:center;text-align:center;gap:14px}.empty-project>.q-icon{font-size:68px;color:#397ab2}.empty-project h2{font-size:30px}.empty-project p{color:#7298b7;max-width:540px;font-size:14px}
 .review-facts{padding-bottom:10px}.calculation-warning{margin:0 14px 14px;padding:10px 12px;color:#ffca62;background:#422e0c;border:1px solid #8a641a}.calculation-warning .q-icon{margin-right:6px}
 .compact-table{max-height:340px}.metrics{grid-template-columns:repeat(5,1fr)}.workspace-actions{display:flex;justify-content:flex-end;gap:10px;padding:14px;border-top:1px solid #1a527e}
 .score-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:14px}.score-summary article{padding:16px;background:#0a2b59;border:1px solid #23689b;display:grid;gap:6px}.score-summary span{color:#77a6c9}.score-summary b{font-size:25px;color:#61dcff}.analysis-callout{margin:0 14px 14px;padding:13px 15px;border-left:3px solid #42d3ff;background:#092956;color:#bcdcf5;line-height:1.7}
 .cause-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:14px}.cause-grid article{display:grid;gap:10px;padding:13px;background:#082650;border:1px solid #1e5b88}.cause-grid article>div{display:flex;gap:8px}.cause-grid label{display:grid;gap:5px}.cause-grid label span{font-size:11px;color:#6d9abc}.cause-footer{justify-content:space-between}.cause-footer label{display:flex;align-items:center;gap:7px}.cause-footer input{width:75px}
 .review-savebar{position:sticky;bottom:0;z-index:4;display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding:11px 14px;background:#061b3b;border:1px solid #2675aa;box-shadow:0 -8px 25px #03142dcc}.review-savebar>span{color:#729abb;font-size:12px}.review-savebar>div{display:flex;gap:8px}
-.project-context .panel-title{font-size:16px;line-height:1.4}.project-context dl{margin:0;padding:7px 14px 14px}.project-context dt{margin-top:10px;color:#648fb1;font-size:12px;line-height:1.4}.project-context dd{margin:3px 0 0;padding-bottom:8px;border-bottom:1px solid #143d63;color:#d4e7fa;font-size:13px;font-weight:500;line-height:1.5}.context-evidence{padding:14px;border-top:1px solid #1c527e}.context-evidence h3{margin:0 0 10px;color:#dcefff;font-size:16px;font-weight:600;line-height:1.4}.context-evidence article{display:flex;gap:10px;align-items:center;padding:10px;background:#092650;margin-top:7px}.context-evidence article>.q-icon{font-size:16px}.context-evidence article div{display:grid;gap:3px}.context-evidence article b{font-size:13px;font-weight:600}.context-evidence span{color:#729abd;font-size:12px}
+.project-context .panel-title{font-size:16px;line-height:1.4}.project-context dl{margin:0;padding:7px 14px 14px}.project-context dt{margin-top:10px;color:#648fb1;font-size:12px;line-height:1.4}.project-context dd{margin:3px 0 0;padding-bottom:8px;border-bottom:1px solid #143d63;color:#d4e7fa;font-size:13px;font-weight:500;line-height:1.5}.context-evidence{padding:14px;border-top:1px solid #1c527e}.context-evidence h3{margin:0 0 6px;color:#dcefff;font-size:16px;font-weight:600;line-height:1.4}.context-evidence .evidence-total{margin:0 0 8px;color:#9fc4df;font-size:13px}.context-evidence article{display:flex;gap:9px;align-items:center;padding:9px;background:#092650;margin-top:7px}.context-evidence article.missing{opacity:.62}.context-evidence article>.q-icon{font-size:17px;color:#4ee4a5}.context-evidence article.missing>.q-icon{color:#e07a85}.context-evidence article div{display:grid;flex:1;gap:3px}.context-evidence article b{font-size:13px;font-weight:600}.context-evidence span{color:#729abd;font-size:12px}.context-evidence .evidence-links{display:flex;max-width:78px;gap:4px;overflow:auto}.context-evidence .evidence-links a{color:#67cdf5;font-size:11px;white-space:nowrap}
 .modal-mask{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:28px;background:rgba(1,12,29,.82);backdrop-filter:blur(3px)}.selector-modal,.new-project-modal,.datasource-modal{width:min(1180px,94vw);max-height:90vh;display:flex;flex-direction:column;background:#071f45;border:1px solid #3682b8;box-shadow:0 25px 80px #0009}.selector-modal>header,.new-project-modal>header,.datasource-modal>header{display:flex;justify-content:space-between;align-items:center;padding:18px 20px;background:#0d3972;border-bottom:1px solid #266c9e}.selector-modal header h2,.new-project-modal header h2,.datasource-modal header h2{margin:2px 0}.selector-modal header span,.datasource-modal header span{font-size:10px;letter-spacing:2px;color:#54d9ff}.selector-modal header button,.new-project-modal header button,.datasource-modal header button{border:0;background:transparent;color:#75bce8;font-size:20px}
 .selector-filters{display:grid;grid-template-columns:2fr repeat(5,1fr) auto;gap:8px;padding:12px;border-bottom:1px solid #20557e}.project-results{padding:12px;overflow:auto;display:grid;gap:8px}.project-results>button{display:grid;grid-template-columns:1fr auto;gap:20px;padding:14px;text-align:left;color:#d8e8fb;background:#092957;border:1px solid #1f5a88}.project-results>button.active{border-color:#53d8ff;background:#103c73}.project-results button>div{display:grid;gap:5px}.project-results b{font-size:15px}.project-results span,.project-results small{color:#79a5c6}.project-results em{justify-self:end;padding:3px 7px;font-style:normal;border:1px solid #377eb0}.selector-modal>footer,.new-project-modal>footer,.datasource-modal>footer{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-top:1px solid #225b86}
 .new-project-modal{width:min(760px,94vw)}.new-project-modal>p{padding:0 18px;color:#759dbb}.new-project-modal .form-grid{padding:14px}
