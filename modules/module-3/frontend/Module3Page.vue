@@ -1,550 +1,130 @@
 <template>
-  <q-page class="business-page result-workbench">
-    <div class="page-title-row">
+  <q-page class="business-page review-center">
+    <header class="review-header">
       <div>
-        <div class="page-eyebrow">Independent bid intelligence agent</div>
-        <h1 class="page-title">投标结果情报与竞争决策智能体</h1>
-        <p class="page-description">独立采集公开结果、确认情报、分析竞争对手并沉淀复盘经验</p>
+        <div class="page-eyebrow">AI BID REVIEW & DECISION CENTER</div>
+        <h1>AI投标复盘与决策中心</h1>
+        <p>以统一 project_id 归并公告、复盘事实、诊断证据与企业知识</p>
       </div>
       <div class="header-actions">
-        <label class="secondary"
-          ><q-icon name="upload_file" />导入投标人 CSV<input
-            type="file"
-            accept=".csv"
-            @change="importCsv" /></label
-        ><button class="secondary" @click="resetCase"><q-icon name="add" />新建</button
-        ><button class="primary" :disabled="saving" @click="saveCase">
-          <q-icon name="save" />{{ saving ? '保存中' : '保存事实版本' }}
+        <button class="secondary" @click="dataSourceOpen = true"><q-icon name="database" />数据源中心</button>
+        <button class="secondary" @click="newProjectOpen = true"><q-icon name="add" />新建复盘项目</button>
+      </div>
+    </header>
+
+    <div v-if="message" class="notice" :class="{ error: messageType === 'error' }">{{ message }}</div>
+
+    <section class="project-bar">
+      <div class="project-select-block">
+        <span>当前复盘项目</span>
+        <button class="project-selector" @click="projectSelectorOpen = true">
+          <q-icon name="search" />
+          <div>
+            <b>{{ currentReviewProject?.projectName || '搜索项目名称 / 项目编号 / 招标人' }}</b>
+            <small v-if="currentReviewProject">{{ currentReviewProject.projectId }} · {{ currentReviewProject.province }}{{ currentReviewProject.city ? ` / ${currentReviewProject.city}` : '' }}</small>
+          </div>
+          <q-icon name="expand_more" />
         </button>
       </div>
-    </div>
-    <div v-if="message" class="notice" :class="{ error: messageType === 'error' }">
-      {{ message }}
-    </div>
-    <section class="tech-panel intelligence-panel">
-      <div class="panel-heading">
-        <h2 class="panel-title"><q-icon name="radar" />实时结果情报</h2>
-      </div>
-      <div class="intelligence-toolbar">
-        <div class="source-state">
-          <i :class="{ online: !intelligence.source?.last_error }"></i>
-          <div>
-            <b>{{ intelligence.source?.source_name || '江苏省公共资源交易平台' }}</b>
-            <span>最近成功：{{ intelligence.source?.last_success_at || '尚未扫描' }}</span>
-          </div>
-        </div>
-        <label><span>关键词（可选）</span><input v-model="scanKeyword" placeholder="项目、地区或单位" /></label>
-        <label
-          ><span>扫描范围</span
-          ><select v-model.number="scanDays">
-            <option :value="1">最近1天</option>
-            <option :value="3">最近3天</option>
-            <option :value="7">最近7天</option>
-            <option :value="30">最近30天</option>
-          </select></label
-        >
-        <button class="primary" :disabled="scanning" @click="scanNotices">
-          <q-icon name="sync" />{{ scanning ? '同步中' : '同步最新' }}
-        </button>
-      </div>
-      <div class="intelligence-summary">
-        <span>公告总数 <b>{{ intelligence.summary.total || 0 }}</b></span>
-        <span>今日更新 <b>{{ intelligence.summary.today || 0 }}</b></span>
-        <span><q-icon name="schedule" /> 系统每小时自动同步当天最新公告</span>
-      </div>
-      <div class="agent-chat">
-        <div class="chat-heading">
-          <div><q-icon name="smart_toy" /><b>AI 投标情报助手</b></div>
-          <span>通用 AI 对话 · 招投标数据智能检索与分析</span>
-        </div>
-        <div ref="chatBody" class="chat-body">
-          <div v-if="!chatMessages.length" class="chat-welcome">
-            <div class="robot-logo"><q-icon name="smart_toy" /></div>
-            <b>DeepSeek 投标决策助手</b>
-            <p>普通问题直接回答，项目、企业和趋势问题自动查询专业数据库</p>
-            <button @click="useQuestion('什么是EPC？它适合哪些工程项目？')">通用工程问答</button>
-            <button @click="useQuestion('我想查询某某项目的中标结果')">查询某项目中标结果</button>
-            <button @click="useQuestion('分析最近中标项目中主要竞争对手的表现和报价规律')">分析竞争对手</button>
-            <button @click="useQuestion('总结最近江苏工程项目的中标趋势并给出投标建议')">总结中标趋势</button>
-          </div>
-          <div v-for="(item, index) in chatMessages" :key="index" class="chat-message" :class="item.role">
-            <span>{{ item.role === 'user' ? '我' : 'AI' }}</span>
-            <div>
-              <div
-                v-if="item.role === 'assistant'"
-                class="assistant-content"
-                v-html="renderMarkdown(item.content)"
-              ></div>
-              <p v-else>{{ item.content }}</p>
-              <div v-if="item.usedTools?.length" class="tool-badges">
-                <small>已调用专业工具</small>
-                <span v-for="tool in item.usedTools" :key="tool">{{ toolLabel(tool) }}</span>
-              </div>
-              <div v-if="item.evidence?.length" class="chat-evidence">
-                <small>参考公告</small>
-                <a
-                  v-for="evidence in item.evidence"
-                  :key="evidence.id"
-                  :href="evidence.source_url"
-                  target="_blank"
-                  rel="noreferrer"
-                  >{{ evidence.title }}</a
-                >
-              </div>
-              <button
-                v-if="item.role === 'assistant'"
-                class="copy-answer"
-                @click="copyAnswer(item.content)"
-              >
-                <q-icon name="content_copy" />复制
-              </button>
-            </div>
-          </div>
-          <div v-if="chatting" class="chat-message assistant">
-            <span>AI</span><div class="thinking"><i></i><i></i><i></i><small>DeepSeek 正在思考，必要时调用专业工具</small></div>
-          </div>
-        </div>
-        <div class="chat-input">
-          <textarea
-            v-model="chatQuestion"
-            placeholder="可以问通用问题，也可以查询项目、企业中标记录、竞争对手和趋势"
-            @keydown.ctrl.enter.prevent="askIntelligence"
-          ></textarea>
-          <span class="input-hint">Ctrl + Enter 发送</span>
-          <button class="chat-send" :disabled="chatting || !chatQuestion.trim()" @click="askIntelligence">
-            <q-icon name="arrow_upward" />
-          </button>
-        </div>
-      </div>
-      <div class="feed-toolbar">
-        <b>中标结果公告数据库</b>
-        <input v-model="listKeyword" placeholder="筛选项目、地区或公告内容" @keyup.enter="applyNoticeFilter" />
-        <button @click="applyNoticeFilter"><q-icon name="search" />筛选</button>
-        <div v-if="intelligence.pagination.total" class="inline-pagination">
-          <button :disabled="intelligence.pagination.page <= 1" @click="changeNoticePage(-1)">
-            <q-icon name="chevron_left" />
-          </button>
-          <span>{{ intelligence.pagination.page }} / {{ intelligence.pagination.pages }} 页</span>
-          <button
-            :disabled="intelligence.pagination.page >= intelligence.pagination.pages"
-            @click="changeNoticePage(1)"
-          >
-            <q-icon name="chevron_right" />
-          </button>
-        </div>
-      </div>
-      <div class="notice-feed">
-        <article v-for="item in intelligence.notices" :key="item.id">
-          <div>
-            <span class="notice-tag">{{ item.notice_type === 'candidate' ? '候选人公示' : '中标结果' }}</span>
-            <b>{{ item.title }}</b>
-            <small>{{ item.region || '江苏省' }} · {{ item.published_at }}</small>
-          </div>
-          <p>{{ item.content_excerpt || '等待读取公告详情' }}</p>
-          <div class="notice-actions">
-            <a :href="item.source_url" target="_blank" rel="noreferrer">查看原文</a>
-          </div>
-        </article>
-        <div v-if="!intelligence.notices.length" class="empty">正在等待自动同步最新公开结果</div>
-      </div>
-      <div v-if="intelligence.pagination.total" class="database-total">
-        共 {{ intelligence.pagination.total }} 条公告，每页4条
+      <div class="review-overview">
+        <article><span>项目状态</span><b :class="`review-state ${reviewState.toLowerCase()}`">{{ reviewStateLabel(reviewState) }}</b></article>
+        <article><span>复盘完成度</span><b>{{ reviewProgress }}%</b><i><em :style="{ width: `${reviewProgress}%` }"></em></i></article>
+        <article><span>统一项目ID</span><b>{{ currentReviewProject?.projectId || '尚未选择' }}</b></article>
       </div>
     </section>
-    <div class="workspace-grid">
-      <aside class="tech-panel case-list">
-        <div class="panel-heading">
-          <h2 class="panel-title"><q-icon name="history" />复盘项目</h2>
-          <span class="panel-meta">{{ cases.length }} 项</span>
-        </div>
-        <button
-          v-for="item in cases"
-          :key="item.id"
-          :class="{ active: item.id === form.id }"
-          @click="loadCase(item.id)"
-        >
-          <strong>{{ item.projectName }}</strong
-          ><span>{{ item.sectionCode }} · 第{{ item.bidRound }}轮</span
-          ><small>V{{ item.version }} · {{ item.updatedAt }}</small>
+
+    <div class="review-layout">
+      <aside class="agent-nav tech-panel">
+        <div class="panel-heading"><h2 class="panel-title"><q-icon name="hub" />AI智能体</h2></div>
+        <button v-for="(agent, index) in agents" :key="agent.key" :class="{ active: activeAgent === agent.key }" @click="selectAgent(agent.key)">
+          <i>{{ index + 1 }}</i><div><b>{{ agent.label }}</b><small>{{ agent.description }}</small></div>
+          <span :class="`agent-status ${agent.status}`">{{ agentStatusLabel(agent.status) }}</span>
         </button>
-        <div v-if="!cases.length" class="empty">暂无复盘记录</div>
+        <div class="agent-help"><q-icon name="verified_user" /><p>所有AI结论必须关联项目事实或证据，计算指标由程序生成。</p></div>
       </aside>
-      <main class="main-column">
-        <section class="tech-panel">
-          <div class="panel-heading">
-            <h2 class="panel-title"><q-icon name="fact_check" />项目与比较口径</h2>
-            <span class="panel-meta">同标段 · 同轮次 · 同税费 · 同费用范围</span>
-          </div>
-          <div class="form-grid">
-            <label><span>项目名称</span><input v-model="form.projectName" /></label
-            ><label><span>省份</span><input v-model="form.province" /></label
-            ><label><span>城市</span><input v-model="form.city" /></label
-            ><label><span>工程专业</span><input v-model="form.profession" /></label
-            ><label><span>工程类型</span><input v-model="form.projectType" /></label
-            ><label
-              ><span>项目等级</span
-              ><select v-model="form.projectGrade">
-                <option>A</option>
-                <option>B</option>
-                <option>C</option>
-              </select></label
-            ><label><span>标段编号</span><input v-model="form.scope.sectionCode" /></label
-            ><label><span>招标轮次</span><input v-model="form.scope.bidRound" /></label
-            ><label><span>税费口径</span><input v-model="form.scope.taxBasis" /></label
-            ><label><span>费用范围</span><input v-model="form.scope.costBasis" /></label
-            ><label
-              ><span>招标控制价 元</span
-              ><input v-model.number="form.controlPrice" type="number" /></label
-            ><label><span>开标日期</span><input v-model="form.openingDate" type="date" /></label
-            ><label><span>操作人</span><input v-model="form.operator" /></label
-            ><label class="wide"
-              ><span>版本说明</span
-              ><input
-                v-model="form.changeReason"
-                placeholder="说明新增或修正依据；历史版本不会被覆盖"
-            /></label>
-          </div>
-        </section>
-        <nav class="tabs">
-          <button
-            v-for="tab in tabs"
-            :key="tab.key"
-            :class="{ active: activeTab === tab.key }"
-            @click="activeTab = tab.key"
-          >
-            <q-icon :name="tab.icon" />{{ tab.label }}
-          </button>
-        </nav>
 
-        <section v-if="activeTab === 'bids'" class="tech-panel data-panel">
-          <PanelTitle
-            icon="leaderboard"
-            title="投标报价与候选排名"
-            action="新增投标人"
-            @action="addBid"
-          />
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>投标人</th>
-                  <th>报价</th>
-                  <th>修正价</th>
-                  <th>评标价</th>
-                  <th>有效性</th>
-                  <th>候选排名</th>
-                  <th>我方</th>
-                  <th>中标</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(bid, index) in form.bids" :key="bid.localId">
-                  <td><input v-model="bid.bidderName" /></td>
-                  <td><input v-model.number="bid.quotedPrice" type="number" /></td>
-                  <td><input v-model.number="bid.correctedPrice" type="number" /></td>
-                  <td><input v-model.number="bid.evaluatedPrice" type="number" /></td>
-                  <td>
-                    <select v-model="bid.validity">
-                      <option value="valid">有效</option>
-                      <option value="invalid">无效</option>
-                      <option value="pending">待确认</option>
-                    </select>
-                  </td>
-                  <td><input v-model.number="bid.candidateRank" type="number" /></td>
-                  <td>
-                    <input
-                      v-model="bid.isOurs"
-                      type="checkbox"
-                      @change="exclusive('isOurs', index)"
-                    />
-                  </td>
-                  <td>
-                    <input
-                      v-model="bid.isWinner"
-                      type="checkbox"
-                      @change="exclusive('isWinner', index)"
-                    />
-                  </td>
-                  <td>
-                    <button class="danger" @click="form.bids.splice(index, 1)">
-                      <q-icon name="delete" />
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="metrics">
-            <article>
-              <span>我方下浮率</span><b>{{ percent(priceMetrics.discountRate) }}</b>
-            </article>
-            <article>
-              <span>与中标价差</span><b>{{ money(priceMetrics.winnerPriceDifference) }}</b>
-            </article>
-            <article>
-              <span>相对价差</span><b>{{ percent(priceMetrics.relativePriceDifference) }}</b>
-            </article>
-            <article>
-              <span>下浮率差</span><b>{{ percent(priceMetrics.discountRateDifference) }}</b>
-            </article>
-          </div>
+      <main class="agent-workspace">
+        <section v-if="!currentReviewProject" class="tech-panel empty-project">
+          <q-icon name="folder_open" /><h2>请选择一个复盘项目</h2><p>项目选择器只展示已进入企业复盘项目库的项目，不直接罗列全部公告。</p>
+          <button class="primary" @click="projectSelectorOpen = true">选择复盘项目</button>
         </section>
 
-        <section v-else-if="activeTab === 'scores'" class="tech-panel data-panel">
-          <PanelTitle
-            icon="score"
-            title="分项评分与材料差异"
-            action="新增评分项"
-            @action="addScore"
-          />
-          <div class="table-wrap score-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>投标人</th>
-                  <th>类别</th>
-                  <th>评分项</th>
-                  <th>原始分</th>
-                  <th>折算分</th>
-                  <th>阶段分</th>
-                  <th>最终分</th>
-                  <th>满分</th>
-                  <th>证据位置</th>
-                  <th>材料差异</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(score, index) in form.scores" :key="score.localId">
-                  <td>
-                    <select v-model="score.bidderName">
-                      <option v-for="bid in form.bids" :key="bid.localId" :value="bid.bidderName">
-                        {{ bid.bidderName || '未命名' }}
-                      </option>
-                    </select>
-                  </td>
-                  <td>
-                    <select v-model="score.category">
-                      <option v-for="item in scoreCategories" :key="item.value" :value="item.value">
-                        {{ item.label }}
-                      </option>
-                    </select>
-                  </td>
-                  <td><input v-model="score.itemName" /></td>
-                  <td><input v-model.number="score.rawScore" type="number" /></td>
-                  <td><input v-model.number="score.convertedScore" type="number" /></td>
-                  <td><input v-model.number="score.stageScore" type="number" /></td>
-                  <td><input v-model.number="score.finalScore" type="number" /></td>
-                  <td><input v-model.number="score.maxScore" type="number" /></td>
-                  <td><input v-model="score.evidence" /></td>
-                  <td><input v-model="score.materialDifference" /></td>
-                  <td>
-                    <button class="danger" @click="form.scores.splice(index, 1)">
-                      <q-icon name="delete" />
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="gap-list">
-            <h3>我方与领先单位差距</h3>
-            <article v-for="gap in scoreGaps" :key="gap.itemName">
-              <b>{{ categoryLabel(gap.category) }} · {{ gap.itemName }}</b
-              ><span
-                >我方 {{ gap.ourFinalScore }} / 领先方 {{ gap.leaderFinalScore }} / 差距
-                {{ gap.scoreGap }}</span
-              >
-              <p>{{ gap.materialDifference || '暂无材料差异说明' }}</p>
-            </article>
-            <div v-if="!scoreGaps.length" class="empty">录入我方与中标方同名评分项后自动对比</div>
-          </div>
-        </section>
-
-        <section v-else-if="activeTab === 'causes'" class="tech-panel data-panel">
-          <PanelTitle
-            icon="manage_search"
-            title="原因归纳与证据来源"
-            action="新增原因"
-            @action="addCause"
-          />
-          <div class="card-list">
-            <article v-for="(cause, index) in form.causes" :key="cause.localId">
-              <div>
-                <select v-model="cause.category">
-                  <option v-for="item in causeCategories" :key="item.value" :value="item.value">
-                    {{ item.label }}
-                  </option></select
-                ><select v-model="cause.sourceType">
-                  <option value="official">官方记录</option>
-                  <option value="internal">公司判断</option>
-                  <option value="ai">AI建议</option></select
-                ><button class="danger" @click="form.causes.splice(index, 1)">
-                  <q-icon name="delete" />
-                </button>
-              </div>
-              <textarea v-model="cause.description" placeholder="原因描述"></textarea
-              ><input v-model="cause.evidence" placeholder="证据来源、页码或记录位置" />
-            </article>
-            <div v-if="!form.causes.length" class="empty">尚未归纳原因</div>
-          </div>
-        </section>
-
-        <section v-else-if="activeTab === 'analytics'" class="tech-panel data-panel">
-          <div class="panel-heading">
-            <h2 class="panel-title"><q-icon name="analytics" />跨项目统计分析</h2>
-            <span class="panel-meta">仅使用已保存事实版本</span>
-          </div>
-          <div class="analytics-kpis">
-            <article>
-              <span>累计投标</span><b>{{ analytics.total }}</b>
-            </article>
-            <article>
-              <span>中标项目</span><b>{{ analytics.wins }}</b>
-            </article>
-            <article>
-              <span>整体中标率</span><b>{{ percent(analytics.winRate) }}</b>
-            </article>
-            <article>
-              <span>平均中标下浮率</span><b>{{ percent(analytics.averageDiscount) }}</b>
-            </article>
-          </div>
-          <div class="analytics-grid">
-            <div>
-              <h3>区域中标表现</h3>
-              <article v-for="row in analytics.regions" :key="row.name">
-                <span>{{ row.name }}</span
-                ><b>{{ row.wins }}/{{ row.total }} · {{ percent(row.rate) }}</b>
-              </article>
+        <template v-else>
+          <section v-if="activeAgent === 'project'" class="tech-panel agent-panel">
+            <div class="panel-heading"><div><h2 class="panel-title"><q-icon name="fact_check" />项目解析智能体</h2><p>确认公告归并后的项目事实；确认后才进入正式复盘数据。</p></div><span class="panel-meta">{{ currentReviewProject.projectId }}</span></div>
+            <div class="form-grid review-facts">
+              <label><span>项目名称</span><input v-model="form.projectName" /></label>
+              <label><span>项目编号</span><input v-model="projectCode" /></label>
+              <label><span>标段编号</span><input v-model="form.scope.sectionCode" /></label>
+              <label><span>招标人</span><input v-model="tenderer" /></label>
+              <label><span>省份</span><input v-model="form.province" /></label>
+              <label><span>城市</span><input v-model="form.city" /></label>
+              <label><span>工程专业</span><input v-model="form.profession" /></label>
+              <label><span>工程类型</span><input v-model="form.projectType" /></label>
+              <label><span>项目等级</span><select v-model="form.projectGrade"><option>A</option><option>B</option><option>C</option></select></label>
+              <label><span>评标办法</span><input v-model="evaluationMethod" /></label>
+              <label><span>招标控制价（元）</span><input v-model.number="nullableControlPrice" type="number" placeholder="缺失时请留空" /></label>
+              <label><span>开标日期</span><input v-model="form.openingDate" type="date" /></label>
             </div>
-            <div>
-              <h3>专业中标表现</h3>
-              <article v-for="row in analytics.professions" :key="row.name">
-                <span>{{ row.name }}</span
-                ><b>{{ row.wins }}/{{ row.total }} · {{ percent(row.rate) }}</b>
-              </article>
-            </div>
-            <div>
-              <h3>未中标/废标原因</h3>
-              <article v-for="row in analytics.causes" :key="row.name">
-                <span>{{ categoryLabel(row.name) }}</span
-                ><b>{{ row.count }} 次</b>
-              </article>
-            </div>
-          </div>
-        </section>
+            <div v-if="!hasControlPrice" class="calculation-warning"><q-icon name="warning" />缺少招标控制价，无法计算下浮率。</div>
+            <PanelTitle icon="groups" title="投标人、报价与候选排名" action="新增投标人" @action="addBid" />
+            <div class="table-wrap compact-table"><table><thead><tr><th>投标人</th><th>报价</th><th>修正价</th><th>评标价</th><th>有效性</th><th>排名</th><th>我方</th><th>中标</th><th></th></tr></thead><tbody>
+              <tr v-for="(bid, index) in form.bids" :key="bid.localId"><td><input v-model="bid.bidderName" /></td><td><input v-model.number="bid.quotedPrice" type="number" /></td><td><input v-model.number="bid.correctedPrice" type="number" /></td><td><input v-model.number="bid.evaluatedPrice" type="number" /></td><td><select v-model="bid.validity"><option value="valid">有效</option><option value="invalid">无效</option><option value="pending">待确认</option></select></td><td><input v-model.number="bid.candidateRank" type="number" /></td><td><input v-model="bid.isOurs" type="checkbox" @change="exclusive('isOurs', index)" /></td><td><input v-model="bid.isWinner" type="checkbox" @change="exclusive('isWinner', index)" /></td><td><button class="danger" @click="form.bids.splice(index, 1)"><q-icon name="delete" /></button></td></tr>
+            </tbody></table></div>
+            <div class="metrics"><article><span>我方下浮率</span><b>{{ percent(priceMetrics.discountRate) }}</b></article><article><span>中标下浮率</span><b>{{ percent(winnerDiscountRate) }}</b></article><article><span>我方与中标价差</span><b>{{ money(priceMetrics.winnerPriceDifference) }}</b></article><article><span>相对价差</span><b>{{ percent(priceMetrics.relativePriceDifference) }}</b></article><article><span>下浮率差</span><b>{{ percent(priceMetrics.discountRateDifference) }}</b></article></div>
+            <div class="workspace-actions"><button class="secondary" @click="notify('已重新读取当前项目事实')">重新解析</button><button class="secondary" @click="notify('可直接修改字段，保存时将形成新事实版本')">人工修正</button><button class="primary" @click="saveFacts">确认项目事实并保存</button></div>
+          </section>
 
-        <section v-else class="tech-panel data-panel">
-          <PanelTitle
-            icon="task_alt"
-            title="改进措施与知识更新"
-            action="新增改进措施"
-            @action="addImprovement"
-          />
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>类别</th>
-                  <th>改进措施</th>
-                  <th>责任人</th>
-                  <th>截止日期</th>
-                  <th>状态</th>
-                  <th>目标</th>
-                  <th>实施效果</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(item, index) in form.improvements" :key="item.localId">
-                  <td>
-                    <select v-model="item.category">
-                      <option
-                        v-for="category in causeCategories"
-                        :key="category.value"
-                        :value="category.value"
-                      >
-                        {{ category.label }}
-                      </option>
-                    </select>
-                  </td>
-                  <td><input v-model="item.action" /></td>
-                  <td><input v-model="item.owner" /></td>
-                  <td><input v-model="item.dueDate" type="date" /></td>
-                  <td>
-                    <select v-model="item.status">
-                      <option value="todo">待执行</option>
-                      <option value="doing">执行中</option>
-                      <option value="done">已完成</option>
-                      <option value="verified">已验证</option>
-                    </select>
-                  </td>
-                  <td><input v-model="item.target" /></td>
-                  <td><input v-model="item.effect" /></td>
-                  <td>
-                    <button class="danger" @click="form.improvements.splice(index, 1)">
-                      <q-icon name="delete" />
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="knowledge">
-            <div>
-              <h3>提交知识更新申请</h3>
-              <label
-                ><span>更新对象</span
-                ><select v-model="knowledge.targetType">
-                  <option value="template">标书模板</option>
-                  <option value="cost_parameter">成本参数</option>
-                  <option value="experience_rule">经验规则</option>
-                </select></label
-              ><label><span>对象名称</span><input v-model="knowledge.targetName" /></label
-              ><label><span>建议变更</span><textarea v-model="knowledge.proposedChange" /></label
-              ><button class="primary" :disabled="!form.id" @click="submitKnowledge">
-                提交审核
-              </button>
-            </div>
-            <div>
-              <h3>审核记录</h3>
-              <article v-for="request in knowledgeRequests" :key="request.id">
-                <b>{{ targetLabel(request.target_type) }} · {{ request.target_name }}</b
-                ><span :class="`status-${request.status}`">{{ statusLabel(request.status) }}</span>
-                <p>{{ request.proposed_change }}</p>
-                <div v-if="request.status === 'pending'">
-                  <input v-model="reviewer" placeholder="审核人" /><button
-                    @click="reviewKnowledge(request.id, true)"
-                  >
-                    通过</button
-                  ><button @click="reviewKnowledge(request.id, false)">驳回</button>
-                </div>
-              </article>
-              <div v-if="!knowledgeRequests.length" class="empty">
-                只有审核通过后，模板、成本参数和经验规则才进入受控更新流程。
-              </div>
-            </div>
-          </div>
-        </section>
+          <section v-else-if="activeAgent === 'score'" class="tech-panel agent-panel">
+            <div class="panel-heading"><div><h2 class="panel-title"><q-icon name="score" />评分差距智能体</h2><p>确定性计算总分与评分项差距，AI只解释已确认指标。</p></div></div>
+            <div class="score-summary"><article><span>我方总分</span><b>{{ scoreTotals.ours.toFixed(2) }}</b></article><article><span>中标方总分</span><b>{{ scoreTotals.winner.toFixed(2) }}</b></article><article><span>总分差距</span><b>{{ scoreTotals.gap.toFixed(2) }}</b></article></div>
+            <div class="analysis-callout">{{ scoreConclusion }}</div>
+            <PanelTitle icon="table_chart" title="评分差距明细" action="新增评分项" @action="addScore" />
+            <div class="table-wrap"><table><thead><tr><th>投标人</th><th>类别</th><th>评分项</th><th>满分</th><th>最终分</th><th>证据</th><th></th></tr></thead><tbody><tr v-for="(score,index) in form.scores" :key="score.localId"><td><select v-model="score.bidderName"><option v-for="bid in form.bids" :key="bid.localId" :value="bid.bidderName">{{ bid.bidderName || '未命名' }}</option></select></td><td><select v-model="score.category"><option v-for="item in scoreCategories" :key="item.value" :value="item.value">{{ item.label }}</option></select></td><td><input v-model="score.itemName" /></td><td><input v-model.number="score.maxScore" type="number" /></td><td><input v-model.number="score.finalScore" type="number" /></td><td><input v-model="score.evidence" /></td><td><button class="danger" @click="form.scores.splice(index,1)"><q-icon name="delete" /></button></td></tr></tbody></table></div>
+            <div class="gap-list"><article v-for="gap in scoreGaps" :key="gap.itemName"><b>{{ categoryLabel(gap.category) }} · {{ gap.itemName }}</b><span>我方 {{ gap.ourFinalScore }} / 中标方 {{ gap.leaderFinalScore }} / 差距 {{ gap.scoreGap }}</span><p>{{ gap.materialDifference || '证据差异待确认' }}</p></article><div v-if="!scoreGaps.length" class="empty">录入我方与中标方同名评分项后自动对比</div></div>
+          </section>
 
-        <section v-if="versions.length" class="tech-panel">
-          <div class="panel-heading">
-            <h2 class="panel-title"><q-icon name="lock_clock" />历史事实版本</h2>
-            <span class="panel-meta">只追加，不覆盖</span>
-          </div>
-          <div class="versions">
-            <article v-for="item in versions" :key="item.version">
-              <b>V{{ item.version }}</b
-              ><span>{{ item.reason }}</span
-              ><small>{{ item.createdBy }} · {{ item.createdAt }}</small>
-            </article>
-          </div>
-        </section>
+          <section v-else-if="activeAgent === 'cause'" class="tech-panel agent-panel">
+            <div class="panel-heading"><div><h2 class="panel-title"><q-icon name="psychology" />原因诊断智能体</h2><p>每条诊断均保存类型、影响、证据、置信度和人工确认状态。</p></div><button class="link-button" @click="addCause">新增原因</button></div>
+            <div class="cause-grid"><article v-for="(cause,index) in form.causes" :key="cause.localId"><div><select v-model="cause.category"><option v-for="item in causeCategories" :key="item.value" :value="item.value">{{ item.label }}</option></select><select v-model="cause.impactLevel"><option value="high">高影响</option><option value="medium">中影响</option><option value="low">低影响</option></select><button class="danger" @click="form.causes.splice(index,1)"><q-icon name="delete" /></button></div><label><span>原因描述</span><textarea v-model="cause.description" /></label><label><span>关联评分项</span><input v-model="cause.scoreItem" /></label><label><span>证据来源与内容</span><textarea v-model="cause.evidence" /></label><div class="cause-footer"><label>AI置信度 <input v-model.number="cause.confidence" type="number" min="0" max="100" /></label><select v-model="cause.reviewStatus"><option value="pending">待审核</option><option value="accepted">已接受</option><option value="rejected">已驳回</option></select></div></article><div v-if="!form.causes.length" class="empty">尚未形成原因诊断</div></div>
+          </section>
+
+          <section v-else-if="activeAgent === 'history'" class="tech-panel agent-panel">
+            <div class="panel-heading"><div><h2 class="panel-title"><q-icon name="query_stats" />历史对标智能体</h2><p>历史统计只使用已完成复盘项目；相似项目检索条件与结果保持可追溯。</p></div></div>
+            <div class="analytics-kpis"><article><span>已保存项目</span><b>{{ analytics.total }}</b></article><article><span>中标项目</span><b>{{ analytics.wins }}</b></article><article><span>整体中标率</span><b>{{ percent(analytics.winRate) }}</b></article><article><span>平均中标下浮率</span><b>{{ percent(analytics.averageDiscount) }}</b></article></div>
+            <div class="analysis-callout">当前相似项目样本不足时，系统不会推断历史规律。完成更多复盘后，将按地区、专业、评标办法、规模和竞争对手检索。</div>
+            <div class="analytics-grid"><div><h3>区域表现</h3><article v-for="row in analytics.regions" :key="row.name"><span>{{ row.name }}</span><b>{{ row.wins }}/{{ row.total }} · {{ percent(row.rate) }}</b></article></div><div><h3>专业表现</h3><article v-for="row in analytics.professions" :key="row.name"><span>{{ row.name }}</span><b>{{ row.wins }}/{{ row.total }} · {{ percent(row.rate) }}</b></article></div><div><h3>主要原因</h3><article v-for="row in analytics.causes" :key="row.name"><span>{{ categoryLabel(row.name) }}</span><b>{{ row.count }}次</b></article></div></div>
+          </section>
+
+          <section v-else class="tech-panel agent-panel">
+            <div class="panel-heading"><div><h2 class="panel-title"><q-icon name="published_with_changes" />整改与知识智能体</h2><p>整改措施可执行、可验证；知识建议必须经过人工审核才能进入正式知识库。</p></div><button class="link-button" @click="addImprovement">新增整改措施</button></div>
+            <div class="table-wrap"><table><thead><tr><th>问题类型</th><th>整改措施</th><th>优先级</th><th>责任人</th><th>截止日期</th><th>目标</th><th>验证指标/效果</th><th>状态</th></tr></thead><tbody><tr v-for="item in form.improvements" :key="item.localId"><td><select v-model="item.category"><option v-for="category in causeCategories" :key="category.value" :value="category.value">{{ category.label }}</option></select></td><td><input v-model="item.action" /></td><td><select v-model="item.priority"><option>高</option><option>中</option><option>低</option></select></td><td><input v-model="item.owner" /></td><td><input v-model="item.dueDate" type="date" /></td><td><input v-model="item.target" /></td><td><input v-model="item.effect" /></td><td><select v-model="item.status"><option value="todo">待执行</option><option value="doing">执行中</option><option value="done">已完成</option><option value="verified">已验证</option></select></td></tr></tbody></table></div>
+            <div class="knowledge"><div><h3>知识更新建议</h3><label><span>知识类型</span><select v-model="knowledge.targetType"><option value="template">标书模板</option><option value="cost_parameter">成本参数</option><option value="experience_rule">经验规则</option></select></label><label><span>适用对象</span><input v-model="knowledge.targetName" /></label><label><span>建议内容</span><textarea v-model="knowledge.proposedChange" /></label><button class="primary" :disabled="!form.id" @click="submitKnowledge">提交人工审核</button></div><div><h3>审核记录</h3><article v-for="request in knowledgeRequests" :key="request.id"><b>{{ targetLabel(request.target_type) }} · {{ request.target_name }}</b><span :class="`status-${request.status}`">{{ statusLabel(request.status) }}</span><p>{{ request.proposed_change }}</p><div v-if="request.status==='pending'"><input v-model="reviewer" placeholder="审核人"/><button @click="reviewKnowledge(request.id,true)">通过</button><button @click="reviewKnowledge(request.id,false)">驳回</button></div></article><div v-if="!knowledgeRequests.length" class="empty">暂无知识更新审核记录</div></div></div>
+          </section>
+
+          <footer class="review-savebar"><span>只有“已完成复盘”项目才进入历史统计与对标。</span><div><button class="secondary" :disabled="saving" @click="saveReviewState('DRAFT')">暂存草稿</button><button class="secondary" :disabled="saving" @click="saveReviewState('SAVED')">保存当前复盘</button><button class="primary" :disabled="saving" @click="saveReviewState('COMPLETED')">完成复盘</button></div></footer>
+        </template>
       </main>
+
+      <aside class="project-context tech-panel">
+        <div class="panel-heading"><h2 class="panel-title"><q-icon name="description" />当前项目上下文</h2></div>
+        <dl><template v-for="item in contextItems" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value || '待补充' }}</dd></template></dl>
+        <div class="context-evidence"><h3>证据与文件</h3><article><q-icon name="campaign"/><div><b>关联公告</b><span>{{ currentReviewProject?.sourceNoticeIds?.length || 0 }} 条</span></div></article><article><q-icon name="history"/><div><b>事实版本</b><span>{{ versions.length }} 个</span></div></article><article><q-icon name="verified"/><div><b>已确认原因</b><span>{{ confirmedCauseCount }} 条</span></div></article></div>
+      </aside>
     </div>
+
+    <div v-if="projectSelectorOpen" class="modal-mask" @click.self="projectSelectorOpen=false"><section class="selector-modal"><header><div><span>REVIEW PROJECT LIBRARY</span><h2>选择复盘项目</h2></div><button @click="projectSelectorOpen=false"><q-icon name="close"/></button></header><div class="selector-filters"><input v-model="projectFilters.keyword" placeholder="搜索项目名称 / 项目编号 / 标段编号" @keyup.enter="loadReviewProjects"/><select v-model="projectFilters.province"><option value="">全部地区</option><option value="江苏省">江苏省</option><option value="山东省">山东省</option></select><input v-model="projectFilters.specialty" placeholder="工程专业"/><input v-model="projectFilters.evaluationMethod" placeholder="评标办法"/><select v-model="projectFilters.reviewStatus"><option value="">全部状态</option><option value="DRAFT">待复盘</option><option value="SAVED">复盘中</option><option value="COMPLETED">已完成复盘</option></select><select v-model="projectFilters.ourCompany"><option value="">是否我方参与</option><option value="yes">我方参与</option><option value="no">未标记我方</option></select><button class="primary" @click="loadReviewProjects">查询</button></div><div class="project-results"><button v-for="project in reviewProjects" :key="project.projectId" :class="{active:project.projectId===currentReviewProject?.projectId}" @click="chooseReviewProject(project)"><div><b>{{ project.projectName }}</b><span>{{ project.projectCode || project.projectId }}</span><small>{{ project.province || '地区待补充' }} · {{ project.city || '城市待补充' }} · {{ project.specialty || '专业待补充' }}</small></div><div><span>开标：{{ project.bidOpenDate || '待补充' }}</span><span>评标：{{ project.evaluationMethod || '待补充' }}</span><em :class="project.reviewStatus.toLowerCase()">{{ reviewStateLabel(project.reviewStatus) }}</em></div></button><div v-if="!reviewProjects.length" class="empty">复盘项目库暂无匹配项目</div></div><footer><button class="link-button" @click="projectSelectorOpen=false;newProjectOpen=true"><q-icon name="add"/>新建复盘项目</button><span>共 {{ reviewProjects.length }} 个项目</span></footer></section></div>
+
+    <div v-if="newProjectOpen" class="modal-mask" @click.self="newProjectOpen=false"><section class="new-project-modal"><header><h2>新建复盘项目</h2><button @click="newProjectOpen=false"><q-icon name="close"/></button></header><p>用于企业内部项目、历史项目、邀标项目或数据缺失项目。</p><div class="form-grid"><label class="wide"><span>项目名称 *</span><input v-model="newProject.projectName"/></label><label><span>项目编号</span><input v-model="newProject.projectCode"/></label><label><span>标段编号</span><input v-model="newProject.sectionCode"/></label><label><span>省份</span><input v-model="newProject.province"/></label><label><span>城市</span><input v-model="newProject.city"/></label><label><span>工程专业</span><input v-model="newProject.specialty"/></label><label><span>评标办法</span><input v-model="newProject.evaluationMethod"/></label><label><span>开标日期</span><input v-model="newProject.bidOpenDate" type="date"/></label><label><span>招标控制价</span><input v-model.number="newProject.controlPrice" type="number"/></label><label><span>是否我方参与</span><select v-model="newProject.ourCompanyInvolved"><option :value="true">是</option><option :value="false">否/未知</option></select></label></div><footer><button class="secondary" @click="newProjectOpen=false">取消</button><button class="primary" @click="createReviewProject">创建草稿</button></footer></section></div>
+
+    <div v-if="dataSourceOpen" class="modal-mask" @click.self="dataSourceOpen=false"><section class="datasource-modal"><header><div><span>DATA SOURCE CENTER</span><h2>数据源中心</h2></div><button @click="dataSourceOpen=false"><q-icon name="close"/></button></header><div class="source-card"><i :class="{online:!intelligence.source?.last_error}"></i><div><b>{{ intelligence.source?.source_name || '江苏省公共资源交易平台' }}</b><span>最近同步：{{ intelligence.source?.last_success_at || '尚未同步' }}</span></div><strong>{{ intelligence.summary.total || 0 }} 条公告 / 今日 {{ intelligence.summary.today || 0 }} 条</strong><button class="primary" :disabled="scanning" @click="scanNotices">{{ scanning?'同步中':'同步最新' }}</button></div><div class="feed-toolbar"><input v-model="listKeyword" placeholder="筛选项目、地区或公告内容" @keyup.enter="applyNoticeFilter"/><button @click="applyNoticeFilter"><q-icon name="search"/>筛选</button></div><div class="notice-feed"><article v-for="item in intelligence.notices" :key="item.id"><div><span class="notice-tag">{{ item.notice_type==='candidate'?'候选人公示':'中标结果' }}</span><b>{{ item.title }}</b><small>{{ item.region || '江苏省' }} · {{ item.published_at }}</small></div><p>{{ item.content_excerpt || '等待读取公告详情' }}</p><div class="notice-actions"><a :href="item.source_url" target="_blank">查看原文</a><button @click="addNoticeToReview(item.id)">加入复盘</button></div></article></div><footer><button :disabled="intelligence.pagination.page<=1" @click="changeNoticePage(-1)">上一页</button><span>{{ intelligence.pagination.page }} / {{ intelligence.pagination.pages }} 页</span><button :disabled="intelligence.pagination.page>=intelligence.pagination.pages" @click="changeNoticePage(1)">下一页</button></footer></section></div>
+
+    <button class="floating-ai" @click="chatOpen=!chatOpen"><q-icon name="smart_toy"/><span>AI助手</span></button>
+    <section v-if="chatOpen" class="floating-chat"><header><div><q-icon name="smart_toy"/><b>DeepSeek复盘助手</b><small>{{ currentReviewProject?.projectName || '通用问答' }}</small></div><button @click="chatOpen=false"><q-icon name="close"/></button></header><div ref="chatBody" class="chat-body"><div v-if="!chatMessages.length" class="chat-welcome"><b>可询问当前复盘项目</b><button @click="useQuestion('为什么这个项目没中？')">为什么没中？</button><button @click="useQuestion('分析主要失分项')">主要失分项</button><button @click="useQuestion('找相似历史项目')">相似项目</button></div><div v-for="(item,index) in chatMessages" :key="index" class="chat-message" :class="item.role"><span>{{ item.role==='user'?'我':'AI' }}</span><div><div v-if="item.role==='assistant'" class="assistant-content" v-html="renderMarkdown(item.content)"></div><p v-else>{{ item.content }}</p></div></div><div v-if="chatting" class="chat-message assistant"><span>AI</span><div>正在分析当前项目上下文…</div></div></div><div class="chat-input"><textarea v-model="chatQuestion" placeholder="询问当前项目或通用问题" @keydown.ctrl.enter.prevent="askIntelligence"></textarea><button :disabled="chatting||!chatQuestion.trim()" @click="askIntelligence"><q-icon name="arrow_upward"/></button></div></section>
+
   </q-page>
 </template>
+
 
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onMounted, reactive, ref } from 'vue';
@@ -615,6 +195,7 @@ const causeCategories = [
   { value: 'process', label: '流程' },
 ];
 const activeTab = ref('bids'),
+  activeAgent = ref('project'),
   saving = ref(false),
   scanning = ref(false),
   scanDays = ref(3),
@@ -630,6 +211,23 @@ const activeTab = ref('bids'),
   versions = ref<any[]>([]),
   knowledgeRequests = ref<any[]>([]),
   reviewer = ref('');
+const projectSelectorOpen = ref(false),
+  newProjectOpen = ref(false),
+  dataSourceOpen = ref(false),
+  chatOpen = ref(false),
+  reviewProjects = ref<any[]>([]),
+  currentReviewProject = ref<any | null>(null),
+  projectCode = ref(''),
+  tenderer = ref(''),
+  evaluationMethod = ref('');
+const projectFilters = reactive({
+  keyword: '', province: '', specialty: '', evaluationMethod: '', reviewStatus: '', ourCompany: '',
+});
+const newProject = reactive<any>({
+  projectName: '', projectCode: '', sectionCode: '', province: '江苏省', city: '',
+  specialty: '', evaluationMethod: '', bidOpenDate: '', controlPrice: null,
+  ourCompanyInvolved: false, entrySource: 'manual_history',
+});
 const intelligence = reactive<any>({
   source: null,
   summary: { total: 0, today: 0 },
@@ -691,8 +289,56 @@ const priceMetrics = computed(() => {
     discountRateDifference: d !== null && w !== null ? d - w : null,
   };
 });
+const nullableControlPrice = computed<number | null>({
+  get: () => (Number(form.controlPrice) > 0 ? Number(form.controlPrice) : null),
+  set: (value) => { form.controlPrice = Number(value) || 0; },
+});
+const hasControlPrice = computed(() => Number(form.controlPrice) > 0);
+const winnerDiscountRate = computed(() => {
+  const value = price(winner.value), control = Number(form.controlPrice || 0);
+  return control > 0 && value > 0 ? ((control - value) / control) * 100 : null;
+});
+const reviewState = computed(() => currentReviewProject.value?.reviewStatus || 'DRAFT');
+const reviewProgress = computed(() => Number(currentReviewProject.value?.progress || 0));
+const scoreTotals = computed(() => {
+  const ourName = ours.value?.bidderName;
+  const winnerName = winner.value?.bidderName;
+  const total = (name?: string) => form.scores
+    .filter((score) => score.bidderName === name)
+    .reduce((sum, score) => sum + (Number(score.finalScore) || 0), 0);
+  const ourTotal = total(ourName), winnerTotal = total(winnerName);
+  return { ours: ourTotal, winner: winnerTotal, gap: winnerTotal - ourTotal };
+});
+const scoreConclusion = computed(() => {
+  if (!scoreGaps.value.length) return '录入我方与中标方对应评分项后，系统将自动识别主要失分项。';
+  const largest = [...scoreGaps.value].sort((a: any, b: any) => b.scoreGap - a.scoreGap)[0] as any;
+  return `本项目总评分差距 ${scoreTotals.value.gap.toFixed(2)} 分，其中“${largest.itemName}”差距 ${Number(largest.scoreGap).toFixed(2)} 分，是当前已录入数据中的主要失分项。`;
+});
+const confirmedCauseCount = computed(() => form.causes.filter((cause) => cause.reviewStatus === 'accepted').length);
+const agents = computed(() => [
+  { key: 'project', label: '项目解析智能体', description: '公告归并与事实确认', status: form.projectName && form.bids.length > 1 ? 'completed' : 'doing' },
+  { key: 'score', label: '评分差距智能体', description: '确定性评分差距计算', status: form.scores.length ? 'completed' : activeAgent.value === 'score' ? 'doing' : 'idle' },
+  { key: 'cause', label: '原因诊断智能体', description: '结构化原因与证据', status: form.causes.some((x) => x.reviewStatus === 'pending') ? 'review' : form.causes.length ? 'completed' : activeAgent.value === 'cause' ? 'doing' : 'idle' },
+  { key: 'history', label: '历史对标智能体', description: '相似项目与竞争画像', status: activeAgent.value === 'history' ? 'doing' : 'idle' },
+  { key: 'action', label: '整改与知识智能体', description: '整改闭环与知识审核', status: knowledgeRequests.value.some((x) => x.status === 'pending') ? 'review' : form.improvements.length ? 'doing' : 'idle' },
+]);
+const contextItems = computed(() => [
+  { label: '项目名称', value: form.projectName || currentReviewProject.value?.projectName },
+  { label: '招标人', value: tenderer.value },
+  { label: '地区', value: [form.province, form.city].filter(Boolean).join(' · ') },
+  { label: '工程专业', value: form.profession },
+  { label: '评标办法', value: evaluationMethod.value },
+  { label: '招标控制价', value: hasControlPrice.value ? money(Number(form.controlPrice)) : '缺失（不计算下浮率）' },
+  { label: '开标日期', value: form.openingDate },
+  { label: '中标单位', value: winner.value?.bidderName },
+  { label: '我方排名', value: ours.value?.candidateRank ? `第 ${ours.value.candidateRank} 名` : '' },
+  { label: '已解析文件', value: `${currentReviewProject.value?.sourceNoticeIds?.length || 0} 份` },
+  { label: '证据数量', value: `${(form as any).evidence?.length || versions.value.length} 条` },
+]);
 const analytics = computed(() => {
-  const records = cases.value;
+  const records = reviewProjects.value
+    .filter((project: any) => project.reviewStatus === 'COMPLETED')
+    .map((project: any) => ({ ...project.reviewSnapshot, projectId: project.projectId }));
   const won = (item: any) => {
     const our = item.bids?.find((bid: any) => bid.isOurs);
     const winner =
@@ -785,6 +431,14 @@ const targetLabel = (v: string) =>
 const statusLabel = (v: string) =>
   (({ pending: '待审核', approved: '已通过', rejected: '已驳回', applied: '已应用' }) as any)[v] ||
   v;
+const reviewStateLabel = (value: string) =>
+  ({ DRAFT: '待复盘', SAVED: '复盘中', COMPLETED: '已完成复盘' } as Record<string, string>)[value] || value;
+const agentStatusLabel = (value: string) =>
+  ({ completed: '已完成', doing: '进行中', idle: '未开始', review: '待审核' } as Record<string, string>)[value] || value;
+function selectAgent(key: string) {
+  activeAgent.value = key;
+  if (currentReviewProject.value) currentReviewProject.value.activeAgent = key;
+}
 function addBid() {
   form.bids.push(blankBid());
 }
@@ -810,6 +464,10 @@ function addCause() {
     sourceType: 'official',
     description: '',
     evidence: '',
+    scoreItem: '',
+    impactLevel: 'medium',
+    confidence: 0,
+    reviewStatus: 'pending',
   });
 }
 function addImprovement() {
@@ -817,6 +475,7 @@ function addImprovement() {
     localId: id(),
     category: 'price',
     action: '',
+    priority: '中',
     owner: '',
     dueDate: '',
     status: 'todo',
@@ -855,6 +514,104 @@ async function refresh() {
     b = await r.json();
   if (!r.ok) throw Error(b.message || '读取失败');
   cases.value = b.data || [];
+}
+async function loadReviewProjects() {
+  const query = new URLSearchParams();
+  Object.entries(projectFilters).forEach(([key, value]) => { if (value) query.set(key, String(value)); });
+  const response = await fetch(`/api/results/review-projects?${query}`);
+  const body = await response.json();
+  if (!response.ok) throw Error(body.message || '读取复盘项目库失败');
+  reviewProjects.value = body.data || [];
+}
+async function chooseReviewProject(project: any) {
+  currentReviewProject.value = project;
+  activeAgent.value = project.activeAgent || 'project';
+  projectSelectorOpen.value = false;
+  projectCode.value = project.projectCode || '';
+  evaluationMethod.value = project.evaluationMethod || '';
+  if (project.resultCaseId) {
+    await loadCase(project.resultCaseId);
+  } else {
+    resetCase();
+    const snapshot = project.reviewSnapshot || {};
+    hydrate({
+      ...blank(),
+      ...snapshot,
+      id: snapshot.id || null,
+      projectName: snapshot.projectName || project.projectName,
+      province: snapshot.province || project.province,
+      city: snapshot.city || project.city,
+      profession: snapshot.profession || project.specialty,
+      projectType: snapshot.projectType || project.projectType,
+      controlPrice: snapshot.controlPrice ?? project.controlPrice ?? 0,
+      openingDate: snapshot.openingDate || project.bidOpenDate || '',
+      scope: { ...blank().scope, ...(snapshot.scope || {}), sectionCode: snapshot.scope?.sectionCode || project.sectionCode || '' },
+      bids: snapshot.bids?.length ? snapshot.bids : blank().bids,
+    });
+  }
+}
+async function createReviewProject() {
+  try {
+    const response = await fetch('/api/results/review-projects', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newProject),
+    });
+    const body = await response.json();
+    if (!response.ok) throw Error(body.message || '创建失败');
+    newProjectOpen.value = false;
+    await loadReviewProjects();
+    const created = reviewProjects.value.find((item) => item.projectId === body.projectId);
+    if (created) await chooseReviewProject(created);
+    notify(body.message);
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '创建失败', 'error');
+  }
+}
+async function addNoticeToReview(noticeId: number) {
+  try {
+    const response = await fetch(`/api/results/intelligence/notices/${noticeId}/add-to-review`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    const body = await response.json();
+    if (!response.ok) throw Error(body.message || '加入复盘失败');
+    await loadReviewProjects();
+    notify(body.message);
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '加入复盘失败', 'error');
+  }
+}
+async function saveReviewState(status: 'DRAFT' | 'SAVED' | 'COMPLETED') {
+  if (!currentReviewProject.value) return;
+  if (status === 'COMPLETED' && (!form.projectName || form.bids.length < 2)) {
+    notify('完成复盘前必须确认项目名称并至少录入两家投标人', 'error');
+    return;
+  }
+  saving.value = true;
+  try {
+    const progressMap = { project: 20, score: 40, cause: 60, history: 80, action: 90 } as Record<string, number>;
+    const response = await fetch(`/api/results/review-projects/${encodeURIComponent(currentReviewProject.value.projectId)}/state`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reviewStatus: status, activeAgent: activeAgent.value,
+        progress: status === 'COMPLETED' ? 100 : progressMap[activeAgent.value] || 0,
+        resultCaseId: form.id,
+        snapshot: { ...form, projectCode: projectCode.value, tenderer: tenderer.value, evaluationMethod: evaluationMethod.value },
+      }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw Error(body.message || '保存复盘失败');
+    currentReviewProject.value.reviewStatus = body.reviewStatus;
+    currentReviewProject.value.progress = body.progress;
+    currentReviewProject.value.reviewSnapshot = { ...form };
+    await loadReviewProjects();
+    notify(body.message);
+  } catch (error) {
+    notify(error instanceof Error ? error.message : '保存复盘失败', 'error');
+  } finally { saving.value = false; }
+}
+async function saveFacts() {
+  await saveCase();
+  if (form.id && currentReviewProject.value) await saveReviewState('SAVED');
 }
 async function loadIntelligence() {
   const query = new URLSearchParams({
@@ -958,10 +715,13 @@ async function askIntelligence() {
   await nextTick();
   chatBody.value?.scrollTo({ top: chatBody.value.scrollHeight, behavior: 'smooth' });
   try {
+    const contextualQuestion = currentReviewProject.value
+      ? `当前复盘项目：${form.projectName}（project_id: ${currentReviewProject.value.projectId}）。${question}`
+      : question;
     const response = await fetch('/api/results/intelligence/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, history }),
+      body: JSON.stringify({ question: contextualQuestion, history }),
     });
     const body = await response.json();
     if (!response.ok) throw Error(body.message || 'AI分析失败');
@@ -1125,7 +885,7 @@ async function reviewKnowledge(requestId: number, approved: boolean) {
   }
 }
 onMounted(() => {
-  Promise.all([refresh(), loadIntelligence()]).catch((e) =>
+  Promise.all([refresh(), loadIntelligence(), loadReviewProjects()]).catch((e) =>
     notify(e instanceof Error ? e.message : '数据库不可用', 'error'),
   );
 });
@@ -2058,4 +1818,37 @@ textarea {
     white-space: nowrap;
   }
 }
+.review-center { padding: 16px 18px 88px; min-height: 100vh; color: #dceaff; }
+.review-header { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:14px; }
+.review-header h1 { margin:4px 0; font-size:28px; color:#f3f8ff; }
+.review-header p { margin:0; color:#73a6ce; }
+.project-bar { display:grid; grid-template-columns:minmax(480px,1.2fr) 1fr; gap:18px; padding:14px 16px; margin-bottom:14px; border:1px solid #1e5f91; background:linear-gradient(120deg,#0b2c5c,#0c3973); }
+.project-select-block>span { display:block; margin-bottom:7px; color:#70b6e8; font-size:12px; }
+.project-selector { width:100%; min-height:58px; display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:12px; padding:9px 14px; text-align:left; color:#ddecff; border:1px solid #3a86c2; background:#071f45; }
+.project-selector div { display:grid; gap:4px; }.project-selector b{font-size:15px}.project-selector small{color:#6f9fc4}
+.review-overview { display:grid; grid-template-columns:1fr 1.4fr 1.2fr; gap:10px; align-items:stretch; }
+.review-overview article { display:grid; gap:6px; padding:10px 12px; background:rgba(5,27,60,.65); border:1px solid #20557f; }
+.review-overview span{font-size:12px;color:#6e9dc2}.review-overview b{font-size:14px}.review-overview i{height:5px;background:#082043}.review-overview em{display:block;height:100%;background:#35d0ff}
+.review-state.draft{color:#f7bb53}.review-state.saved{color:#53c7ff}.review-state.completed{color:#55e9ae}
+.review-layout { display:grid; grid-template-columns:250px minmax(760px,1fr) 286px; gap:14px; align-items:start; }
+.agent-nav,.project-context{position:sticky;top:12px;max-height:calc(100vh - 30px);overflow:auto}
+.agent-nav>button { width:100%; display:grid; grid-template-columns:30px 1fr auto; gap:9px; align-items:center; padding:14px 11px; text-align:left; color:#c8dcf5; border:0; border-bottom:1px solid #153f68; background:transparent; }
+.agent-nav>button.active{background:#123e78;box-shadow:inset 3px 0 #43d5ff}.agent-nav>button>i{display:grid;place-items:center;width:27px;height:27px;border:1px solid #2f84bd;border-radius:50%;font-style:normal;color:#54d3fa}.agent-nav button div{display:grid;gap:3px}.agent-nav button small{color:#638dad;font-size:11px}
+.agent-status{padding:3px 6px;font-size:10px;white-space:nowrap;border:1px solid}.agent-status.completed{color:#55e9ae}.agent-status.doing{color:#52d1ff}.agent-status.idle{color:#6988a2}.agent-status.review{color:#ffc65b}
+.agent-help{margin:14px;padding:12px;border:1px dashed #245c86;color:#769fbe;display:flex;gap:8px}.agent-help p{margin:0;font-size:12px;line-height:1.65}
+.agent-workspace{min-width:0}.agent-panel{min-height:650px}.agent-panel .panel-heading{align-items:flex-start}.agent-panel .panel-heading p{margin:5px 0 0;color:#6f9cc0;font-size:12px}
+.empty-project{min-height:590px;display:grid;place-content:center;justify-items:center;text-align:center;gap:12px}.empty-project>.q-icon{font-size:64px;color:#397ab2}.empty-project p{color:#7298b7;max-width:500px}
+.review-facts{padding-bottom:10px}.calculation-warning{margin:0 14px 14px;padding:10px 12px;color:#ffca62;background:#422e0c;border:1px solid #8a641a}.calculation-warning .q-icon{margin-right:6px}
+.compact-table{max-height:340px}.metrics{grid-template-columns:repeat(5,1fr)}.workspace-actions{display:flex;justify-content:flex-end;gap:10px;padding:14px;border-top:1px solid #1a527e}
+.score-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:14px}.score-summary article{padding:16px;background:#0a2b59;border:1px solid #23689b;display:grid;gap:6px}.score-summary span{color:#77a6c9}.score-summary b{font-size:25px;color:#61dcff}.analysis-callout{margin:0 14px 14px;padding:13px 15px;border-left:3px solid #42d3ff;background:#092956;color:#bcdcf5;line-height:1.7}
+.cause-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:14px}.cause-grid article{display:grid;gap:10px;padding:13px;background:#082650;border:1px solid #1e5b88}.cause-grid article>div{display:flex;gap:8px}.cause-grid label{display:grid;gap:5px}.cause-grid label span{font-size:11px;color:#6d9abc}.cause-footer{justify-content:space-between}.cause-footer label{display:flex;align-items:center;gap:7px}.cause-footer input{width:75px}
+.review-savebar{position:sticky;bottom:0;z-index:4;display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding:11px 14px;background:#061b3b;border:1px solid #2675aa;box-shadow:0 -8px 25px #03142dcc}.review-savebar>span{color:#729abb;font-size:12px}.review-savebar>div{display:flex;gap:8px}
+.project-context dl{margin:0;padding:6px 14px 14px}.project-context dt{margin-top:10px;color:#648fb1;font-size:11px}.project-context dd{margin:3px 0 0;padding-bottom:8px;border-bottom:1px solid #143d63;color:#d4e7fa;line-height:1.5}.context-evidence{padding:14px;border-top:1px solid #1c527e}.context-evidence h3{margin:0 0 10px}.context-evidence article{display:flex;gap:10px;align-items:center;padding:9px;background:#092650;margin-top:7px}.context-evidence article div{display:grid;gap:3px}.context-evidence span{color:#729abd;font-size:11px}
+.modal-mask{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:28px;background:rgba(1,12,29,.82);backdrop-filter:blur(3px)}.selector-modal,.new-project-modal,.datasource-modal{width:min(1180px,94vw);max-height:90vh;display:flex;flex-direction:column;background:#071f45;border:1px solid #3682b8;box-shadow:0 25px 80px #0009}.selector-modal>header,.new-project-modal>header,.datasource-modal>header{display:flex;justify-content:space-between;align-items:center;padding:18px 20px;background:#0d3972;border-bottom:1px solid #266c9e}.selector-modal header h2,.new-project-modal header h2,.datasource-modal header h2{margin:2px 0}.selector-modal header span,.datasource-modal header span{font-size:10px;letter-spacing:2px;color:#54d9ff}.selector-modal header button,.new-project-modal header button,.datasource-modal header button{border:0;background:transparent;color:#75bce8;font-size:20px}
+.selector-filters{display:grid;grid-template-columns:2fr repeat(5,1fr) auto;gap:8px;padding:12px;border-bottom:1px solid #20557e}.project-results{padding:12px;overflow:auto;display:grid;gap:8px}.project-results>button{display:grid;grid-template-columns:1fr auto;gap:20px;padding:14px;text-align:left;color:#d8e8fb;background:#092957;border:1px solid #1f5a88}.project-results>button.active{border-color:#53d8ff;background:#103c73}.project-results button>div{display:grid;gap:5px}.project-results b{font-size:15px}.project-results span,.project-results small{color:#79a5c6}.project-results em{justify-self:end;padding:3px 7px;font-style:normal;border:1px solid #377eb0}.selector-modal>footer,.new-project-modal>footer,.datasource-modal>footer{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-top:1px solid #225b86}
+.new-project-modal{width:min(760px,94vw)}.new-project-modal>p{padding:0 18px;color:#759dbb}.new-project-modal .form-grid{padding:14px}
+.source-card{display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;margin:14px;padding:14px;background:#092957;border:1px solid #226592}.source-card>i{width:10px;height:10px;border-radius:50%;background:#ff6681}.source-card>i.online{background:#43eda5;box-shadow:0 0 10px #43eda5}.source-card>div{display:grid;gap:5px}.source-card span{color:#73a1c2}.datasource-modal .notice-feed{padding:0 14px;overflow:auto}.datasource-modal .feed-toolbar{padding:0 14px 12px}
+.floating-ai{position:fixed;right:24px;bottom:24px;z-index:30;display:flex;align-items:center;gap:8px;padding:12px 16px;border-radius:24px;color:white;background:linear-gradient(135deg,#267eea,#665be9);border:1px solid #75bcff;box-shadow:0 10px 35px #0008}.floating-ai .q-icon{font-size:22px}.floating-chat{position:fixed;right:24px;bottom:82px;z-index:31;width:min(520px,calc(100vw - 48px));height:650px;display:grid;grid-template-rows:auto 1fr auto;background:#eef4ff;color:#17325b;border:1px solid #8baeee;box-shadow:0 20px 70px #0009}.floating-chat>header{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:white;border-bottom:1px solid #ccd9ef}.floating-chat header>div{display:grid;grid-template-columns:auto 1fr;column-gap:8px}.floating-chat header small{grid-column:2;color:#8191aa}.floating-chat header button{border:0;background:transparent}.floating-chat .chat-body{min-height:0}.floating-chat .chat-input{background:white}
+@media(max-width:1500px){.review-layout{grid-template-columns:220px minmax(650px,1fr) 240px}.review-overview{grid-template-columns:1fr 1fr}.review-overview article:last-child{display:none}.selector-filters{grid-template-columns:2fr repeat(3,1fr);}.selector-filters>*:nth-child(5),.selector-filters>*:nth-child(6){display:none}}
+@media(max-width:1100px){.review-layout{grid-template-columns:210px 1fr}.project-context{display:none}.project-bar{grid-template-columns:1fr}.cause-grid{grid-template-columns:1fr}}
 </style>

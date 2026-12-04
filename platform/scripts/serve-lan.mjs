@@ -1017,6 +1017,68 @@ async function ensureDatabaseSchema() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
   await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS tender_project_master (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      project_id VARCHAR(50) NOT NULL,
+      project_name VARCHAR(500) NOT NULL,
+      project_code VARCHAR(150) NOT NULL DEFAULT '',
+      section_code VARCHAR(150) NOT NULL DEFAULT '',
+      province VARCHAR(80) NOT NULL DEFAULT '',
+      city VARCHAR(80) NOT NULL DEFAULT '',
+      specialty VARCHAR(120) NOT NULL DEFAULT '',
+      project_type VARCHAR(120) NOT NULL DEFAULT '',
+      evaluation_method VARCHAR(150) NOT NULL DEFAULT '',
+      control_price DECIMAL(20,4) NULL,
+      bid_open_date DATE NULL,
+      project_status ENUM('candidate_published','result_published','data_incomplete','manual')
+        NOT NULL DEFAULT 'data_incomplete',
+      source_notice_ids JSON NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_tender_project_id (project_id),
+      INDEX idx_tender_project_lookup (project_name(120), project_code, section_code),
+      INDEX idx_tender_project_filter (province, city, specialty, evaluation_method)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS tender_review_project (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      project_id VARCHAR(50) NOT NULL,
+      result_case_id BIGINT NULL,
+      entry_source ENUM('company_detected','manual_notice','key_analysis','manual_history')
+        NOT NULL DEFAULT 'manual_history',
+      our_company_involved TINYINT(1) NOT NULL DEFAULT 0,
+      review_status ENUM('DRAFT','SAVED','COMPLETED') NOT NULL DEFAULT 'DRAFT',
+      active_agent ENUM('project','score','cause','history','action') NOT NULL DEFAULT 'project',
+      progress INT NOT NULL DEFAULT 0,
+      review_snapshot JSON NULL,
+      created_by VARCHAR(100) NOT NULL DEFAULT '当前用户',
+      completed_at DATETIME NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_tender_review_project (project_id),
+      INDEX idx_tender_review_status (review_status, updated_at),
+      CONSTRAINT fk_review_project_master FOREIGN KEY (project_id)
+        REFERENCES tender_project_master(project_id),
+      CONSTRAINT fk_review_result_case FOREIGN KEY (result_case_id)
+        REFERENCES bid_result_cases(id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await dbPool.query(`
+    INSERT IGNORE INTO tender_project_master
+      (project_id, project_name, section_code, project_status)
+    SELECT CONCAT('LEGACY-', LPAD(id, 8, '0')), project_name, section_code, 'manual'
+    FROM bid_result_cases
+  `);
+  await dbPool.query(`
+    INSERT IGNORE INTO tender_review_project
+      (project_id, result_case_id, entry_source, review_status, progress)
+    SELECT CONCAT('LEGACY-', LPAD(id, 8, '0')), id, 'manual_history', 'SAVED', 20
+    FROM bid_result_cases
+  `);
+  await dbPool.query(`
     CREATE TABLE IF NOT EXISTS bid_intelligence_sources (
       id BIGINT NOT NULL AUTO_INCREMENT,
       source_name VARCHAR(200) NOT NULL,
@@ -1751,6 +1813,164 @@ async function handleApi(request, urlPath, response) {
       response.end();
       return true;
     }
+    if (urlPath === '/api/results/review-projects' && request.method === 'GET') {
+      const requestUrl = new URL(request.url || '/', 'http://localhost');
+      const keyword = String(requestUrl.searchParams.get('keyword') || '').trim().slice(0, 120);
+      const province = String(requestUrl.searchParams.get('province') || '').trim().slice(0, 80);
+      const specialty = String(requestUrl.searchParams.get('specialty') || '').trim().slice(0, 120);
+      const evaluationMethod = String(requestUrl.searchParams.get('evaluationMethod') || '').trim().slice(0, 150);
+      const reviewStatus = String(requestUrl.searchParams.get('reviewStatus') || '').trim();
+      const ourCompany = String(requestUrl.searchParams.get('ourCompany') || '').trim();
+      const where = [];
+      const params = [];
+      if (keyword) {
+        const like = `%${keyword}%`;
+        where.push('(m.project_name LIKE ? OR m.project_code LIKE ? OR m.section_code LIKE ? OR m.project_id LIKE ?)');
+        params.push(like, like, like, like);
+      }
+      if (province) { where.push('m.province = ?'); params.push(province); }
+      if (specialty) { where.push('m.specialty = ?'); params.push(specialty); }
+      if (evaluationMethod) { where.push('m.evaluation_method = ?'); params.push(evaluationMethod); }
+      if (['DRAFT', 'SAVED', 'COMPLETED'].includes(reviewStatus)) {
+        where.push('r.review_status = ?'); params.push(reviewStatus);
+      }
+      if (ourCompany === 'yes' || ourCompany === 'no') {
+        where.push('r.our_company_involved = ?'); params.push(ourCompany === 'yes' ? 1 : 0);
+      }
+      const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const [rows] = await dbPool.query(
+        `SELECT r.id AS review_id, r.project_id, r.result_case_id, r.entry_source,
+          r.our_company_involved, r.review_status, r.active_agent, r.progress,
+          r.review_snapshot, r.updated_at,
+          m.project_name, m.project_code, m.section_code, m.province, m.city,
+          m.specialty, m.project_type, m.evaluation_method, m.control_price,
+          m.bid_open_date, m.project_status, m.source_notice_ids
+         FROM tender_review_project r
+         JOIN tender_project_master m ON m.project_id = r.project_id
+         ${whereSql}
+         ORDER BY r.updated_at DESC, r.id DESC LIMIT 200`,
+        params,
+      );
+      sendJson(response, 200, {
+        count: rows.length,
+        data: rows.map((row) => ({
+          reviewId: Number(row.review_id),
+          projectId: row.project_id,
+          resultCaseId: row.result_case_id ? Number(row.result_case_id) : null,
+          projectName: row.project_name,
+          projectCode: row.project_code,
+          sectionCode: row.section_code,
+          province: row.province,
+          city: row.city,
+          specialty: row.specialty,
+          projectType: row.project_type,
+          evaluationMethod: row.evaluation_method,
+          controlPrice: row.control_price === null ? null : Number(row.control_price),
+          bidOpenDate: row.bid_open_date || '',
+          projectStatus: row.project_status,
+          reviewStatus: row.review_status,
+          activeAgent: row.active_agent,
+          progress: Number(row.progress || 0),
+          ourCompanyInvolved: Boolean(row.our_company_involved),
+          entrySource: row.entry_source,
+          reviewSnapshot: parseJsonColumn(row.review_snapshot, {}),
+          sourceNoticeIds: parseJsonColumn(row.source_notice_ids, []),
+          updatedAt: row.updated_at,
+        })),
+      });
+      return true;
+    }
+    if (urlPath === '/api/results/review-projects' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const projectName = String(body.projectName || '').trim();
+      if (!projectName) {
+        sendJson(response, 400, { message: '请输入项目名称' });
+        return true;
+      }
+      const token = randomBytes(4).toString('hex').toUpperCase();
+      const provinceCode = String(body.province || 'JS').includes('江苏') ? 'JS' : 'MAN';
+      const projectId = `${provinceCode}-${new Date().getFullYear()}-${token}`;
+      const connection = await dbPool.getConnection();
+      try {
+        await connection.beginTransaction();
+        await connection.query(
+          `INSERT INTO tender_project_master
+            (project_id, project_name, project_code, section_code, province, city,
+             specialty, project_type, evaluation_method, control_price, bid_open_date,
+             project_status, source_notice_ids)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
+          [
+            projectId, projectName, String(body.projectCode || '').trim(),
+            String(body.sectionCode || '').trim(), String(body.province || '').trim(),
+            String(body.city || '').trim(), String(body.specialty || '').trim(),
+            String(body.projectType || '').trim(), String(body.evaluationMethod || '').trim(),
+            body.controlPrice === '' || body.controlPrice == null ? null : Number(body.controlPrice),
+            String(body.bidOpenDate || ''), String(body.projectStatus || 'manual'),
+            JSON.stringify(Array.isArray(body.sourceNoticeIds) ? body.sourceNoticeIds : []),
+          ],
+        );
+        await connection.query(
+          `INSERT INTO tender_review_project
+            (project_id, entry_source, our_company_involved, review_status, progress, created_by)
+           VALUES (?, ?, ?, 'DRAFT', 0, ?)`,
+          [projectId, String(body.entrySource || 'manual_history'), body.ourCompanyInvolved ? 1 : 0,
+            String(body.operator || '当前用户').slice(0, 100)],
+        );
+        await connection.commit();
+        sendJson(response, 200, { success: true, projectId, message: '已新建复盘项目草稿' });
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
+      return true;
+    }
+    const reviewStateMatch = urlPath.match(/^\/api\/results\/review-projects\/([^/]+)\/state$/);
+    if (reviewStateMatch && request.method === 'POST') {
+      const body = await readJsonBody(request, 8_000_000);
+      const status = String(body.reviewStatus || 'DRAFT').toUpperCase();
+      if (!['DRAFT', 'SAVED', 'COMPLETED'].includes(status)) {
+        sendJson(response, 400, { message: '无效的复盘状态' });
+        return true;
+      }
+      const projectId = decodeURIComponent(reviewStateMatch[1]);
+      const progress = status === 'COMPLETED'
+        ? 100
+        : Math.max(0, Math.min(99, Number(body.progress) || (status === 'SAVED' ? 20 : 0)));
+      const allowedAgents = ['project', 'score', 'cause', 'history', 'action'];
+      const activeAgent = allowedAgents.includes(body.activeAgent) ? body.activeAgent : 'project';
+      const [update] = await dbPool.query(
+        `UPDATE tender_review_project SET review_status = ?, active_agent = ?, progress = ?,
+          review_snapshot = ?, result_case_id = COALESCE(?, result_case_id),
+          completed_at = IF(? = 'COMPLETED', NOW(), completed_at)
+         WHERE project_id = ?`,
+        [status, activeAgent, progress, JSON.stringify(body.snapshot || {}),
+          Number(body.resultCaseId) || null, status, projectId],
+      );
+      if (!update.affectedRows) {
+        sendJson(response, 404, { message: '复盘项目不存在' });
+        return true;
+      }
+      const snapshot = body.snapshot || {};
+      const scope = snapshot.scope || {};
+      await dbPool.query(
+        `UPDATE tender_project_master SET project_name = COALESCE(NULLIF(?, ''), project_name),
+          project_code = COALESCE(NULLIF(?, ''), project_code),
+          section_code = COALESCE(NULLIF(?, ''), section_code), province = ?, city = ?,
+          specialty = ?, project_type = ?, evaluation_method = ?,
+          control_price = ?, bid_open_date = NULLIF(?, '') WHERE project_id = ?`,
+        [String(snapshot.projectName || ''), String(snapshot.projectCode || ''),
+          String(scope.sectionCode || ''), String(snapshot.province || ''), String(snapshot.city || ''),
+          String(snapshot.profession || ''), String(snapshot.projectType || ''),
+          String(snapshot.evaluationMethod || ''),
+          Number(snapshot.controlPrice) > 0 ? Number(snapshot.controlPrice) : null,
+          String(snapshot.openingDate || ''), projectId],
+      );
+      sendJson(response, 200, { success: true, projectId, reviewStatus: status, progress,
+        message: status === 'DRAFT' ? '草稿已暂存' : status === 'SAVED' ? '当前复盘已保存' : '复盘已完成' });
+      return true;
+    }
     if (urlPath === '/api/results/intelligence/status' && request.method === 'GET') {
       const requestUrl = new URL(request.url || '/', 'http://localhost');
       const page = Math.max(1, Number(requestUrl.searchParams.get('page')) || 1);
@@ -2075,6 +2295,75 @@ async function handleApi(request, urlPath, response) {
         success: true,
         data: rows.map((row) => ({ ...row, id: Number(row.id), quotaYear: Number(row.quotaYear), itemCount: Number(row.itemCount), resourceCount: Number(row.resourceCount) })),
       });
+      return true;
+    }
+    const addNoticeReviewMatch = urlPath.match(
+      /^\/api\/results\/intelligence\/notices\/(\d+)\/add-to-review$/,
+    );
+    if (addNoticeReviewMatch && request.method === 'POST') {
+      const noticeId = Number(addNoticeReviewMatch[1]);
+      const body = await readJsonBody(request);
+      const [rows] = await dbPool.query(
+        `SELECT n.*, a.structured_payload
+         FROM bid_intelligence_notices n
+         LEFT JOIN bid_intelligence_notice_analysis a ON a.notice_id = n.id
+         WHERE n.id = ?`,
+        [noticeId],
+      );
+      if (!rows.length) {
+        sendJson(response, 404, { message: '公告不存在' });
+        return true;
+      }
+      const notice = rows[0];
+      if (!['candidate', 'result'].includes(notice.notice_type)) {
+        sendJson(response, 400, { message: '只有中标候选人公示或中标结果公告可以加入复盘' });
+        return true;
+      }
+      const structured = parseJsonColumn(notice.structured_payload, {});
+      const raw = parseJsonColumn(notice.raw_payload, {});
+      const externalCode = String(raw.projectCode || raw.project_code || structured.projectCode || notice.external_id || notice.id);
+      const safeCode = externalCode.replace(/[^A-Za-z0-9]/g, '').slice(-18) || String(notice.id);
+      const projectId = `JS-${safeCode}`;
+      const projectName = String(structured.projectName || raw.projectName || notice.title)
+        .replace(/(?:中标候选人公示|中标结果公告|评标结果公示)\s*$/g, '')
+        .trim();
+      const status = notice.notice_type === 'result' ? 'result_published' : 'candidate_published';
+      const connection = await dbPool.getConnection();
+      try {
+        await connection.beginTransaction();
+        await connection.query(
+          `INSERT INTO tender_project_master
+            (project_id, project_name, project_code, section_code, province, city, specialty,
+             evaluation_method, control_price, bid_open_date, project_status, source_notice_ids)
+           VALUES (?, ?, ?, ?, '江苏省', ?, ?, ?, ?, NULLIF(?, ''), ?, JSON_ARRAY(?))
+           ON DUPLICATE KEY UPDATE
+             project_name = VALUES(project_name),
+             project_status = IF(VALUES(project_status) = 'result_published', VALUES(project_status), project_status),
+             source_notice_ids = JSON_ARRAY_APPEND(COALESCE(source_notice_ids, JSON_ARRAY()), '$', CAST(? AS UNSIGNED)),
+             updated_at = NOW()`,
+          [
+            projectId, projectName, externalCode.slice(0, 150), String(structured.sectionCode || '').slice(0, 150),
+            String(structured.city || notice.region || '').slice(0, 80), String(structured.specialty || '').slice(0, 120),
+            String(structured.evaluationMethod || '').slice(0, 150),
+            structured.controlPrice == null ? null : Number(structured.controlPrice),
+            String(structured.bidOpenDate || ''), status, noticeId, noticeId,
+          ],
+        );
+        await connection.query(
+          `INSERT INTO tender_review_project
+            (project_id, entry_source, our_company_involved, review_status, progress, created_by)
+           VALUES (?, 'manual_notice', ?, 'DRAFT', 0, ?)
+           ON DUPLICATE KEY UPDATE updated_at = NOW()`,
+          [projectId, body.ourCompanyInvolved ? 1 : 0, String(body.operator || '当前用户').slice(0, 100)],
+        );
+        await connection.commit();
+        sendJson(response, 200, { success: true, projectId, message: '已加入企业复盘项目库' });
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
       return true;
     }
     if (urlPath === '/api/cost/quota-library/items' && request.method === 'GET') {
