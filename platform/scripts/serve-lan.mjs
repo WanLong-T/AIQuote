@@ -1694,6 +1694,50 @@ async function persistJiangsuBidNotices(options = {}) {
   }
 }
 
+async function reconcileBidNoticeProjects({ limit = 2000 } = {}) {
+  const safeLimit = Math.min(5000, Math.max(1, Number(limit) || 2000));
+  const [notices] = await dbPool.query(
+    `SELECT n.*, a.structured_payload
+     FROM bid_intelligence_notices n
+     LEFT JOIN bid_intelligence_notice_analysis a ON a.notice_id=n.id
+     LEFT JOIN tender_project_notice_relation r ON r.notice_id=n.id
+     WHERE r.id IS NULL
+     ORDER BY
+       CASE n.notice_type
+         WHEN 'tender' THEN 1 WHEN 'prequalification' THEN 2
+         WHEN 'tender_document' THEN 3 WHEN 'control_price' THEN 4
+         WHEN 'opening' THEN 5 WHEN 'candidate' THEN 6
+         WHEN 'evaluation' THEN 7 WHEN 'result' THEN 8 ELSE 9
+       END,
+       n.published_at, n.id
+     LIMIT ?`,
+    [safeLimit],
+  );
+  const touchedProjects = new Set();
+  let linked = 0;
+  for (const notice of notices) {
+    const relation = await relateNoticeToProject(dbPool, notice);
+    if (!relation?.projectId) continue;
+    touchedProjects.add(relation.projectId);
+    linked += 1;
+  }
+  for (const projectId of touchedProjects) {
+    await autoLinkRelatedNotices(dbPool, projectId);
+    await aggregateProjectContext(dbPool, projectId);
+  }
+  const [[remaining]] = await dbPool.query(
+    `SELECT COUNT(*) AS total FROM bid_intelligence_notices n
+     LEFT JOIN tender_project_notice_relation r ON r.notice_id=n.id
+     WHERE r.id IS NULL`,
+  );
+  return {
+    processed: notices.length,
+    linked,
+    projectsUpdated: touchedProjects.size,
+    remaining: Number(remaining?.total || 0),
+  };
+}
+
 function startBidIntelligenceScheduler() {
   let running = false;
   const syncToday = async () => {
@@ -1701,7 +1745,8 @@ function startBidIntelligenceScheduler() {
     running = true;
     try {
       const result = await persistJiangsuBidNotices({ days: 0 });
-      console.log(`模块4公告自动同步完成：当天 ${result.total} 条，新增 ${result.added} 条`);
+      const reconciliation = await reconcileBidNoticeProjects();
+      console.log(`模块4公告自动同步完成：当天 ${result.total} 条，新增 ${result.added} 条，归并 ${reconciliation.linked} 条`);
     } catch (error) {
       console.error('模块4公告自动同步失败：', error instanceof Error ? error.message : error);
     } finally {
@@ -2108,6 +2153,31 @@ async function handleApi(request, urlPath, response) {
         `SELECT COUNT(*) AS total FROM bid_intelligence_notices ${whereSql}`,
         params,
       );
+      const [[projectCoverage]] = await dbPool.query(`
+        SELECT COUNT(*) AS total_projects,
+          SUM(has_tender) AS tender_projects,
+          SUM(has_control) AS control_price_projects,
+          SUM(has_opening) AS opening_projects,
+          SUM(has_candidate) AS candidate_projects,
+          SUM(has_result) AS result_projects,
+          SUM(has_tender AND has_control AND has_opening AND has_candidate AND has_result) AS fully_supported_projects
+        FROM (
+          SELECT m.project_id,
+            MAX(r.notice_type IN ('tender','prequalification')) AS has_tender,
+            MAX(r.notice_type='control_price') AS has_control,
+            MAX(r.notice_type='opening') AS has_opening,
+            MAX(r.notice_type IN ('candidate','evaluation')) AS has_candidate,
+            MAX(r.notice_type='result') AS has_result
+          FROM tender_project_master m
+          LEFT JOIN tender_project_notice_relation r ON r.project_id=m.project_id
+          GROUP BY m.project_id
+        ) coverage
+      `);
+      const [[unlinkedNotices]] = await dbPool.query(`
+        SELECT COUNT(*) AS total FROM bid_intelligence_notices n
+        LEFT JOIN tender_project_notice_relation r ON r.notice_id=n.id
+        WHERE r.id IS NULL
+      `);
       const [notices] = await dbPool.query(`
         SELECT id, notice_type, title, region, source_url, published_at,
           content_excerpt, review_status, discovered_at
@@ -2118,7 +2188,12 @@ async function handleApi(request, urlPath, response) {
       const total = Number(noticeCount.total || 0);
       sendJson(response, 200, {
         sources,
-        summary: { total: Number(summary.total || 0), today: Number(summary.today || 0) },
+        summary: {
+          total: Number(summary.total || 0),
+          today: Number(summary.today || 0),
+          unlinked: Number(unlinkedNotices.total || 0),
+          projectCoverage: Object.fromEntries(Object.entries(projectCoverage || {}).map(([key, value]) => [key, Number(value || 0)])),
+        },
         notices,
         pagination: { page, pageSize, total, pages: Math.max(1, Math.ceil(total / pageSize)) },
       });
@@ -2139,11 +2214,19 @@ async function handleApi(request, urlPath, response) {
     if (urlPath === '/api/results/intelligence/scan' && request.method === 'POST') {
       const body = await readJsonBody(request);
       const scan = await persistJiangsuBidNotices(body);
+      const reconciliation = await reconcileBidNoticeProjects({ limit: body.reconcileLimit || 2000 });
       sendJson(response, 200, {
-        message: `同步完成，发现 ${scan.total} 条，新增 ${scan.added} 条`,
+        message: `同步完成，发现 ${scan.total} 条，新增 ${scan.added} 条，归并 ${reconciliation.linked} 条`,
         total: scan.total,
         added: scan.added,
+        reconciliation,
       });
+      return true;
+    }
+    if (urlPath === '/api/results/intelligence/reconcile' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const reconciliation = await reconcileBidNoticeProjects({ limit: body.limit || 2000 });
+      sendJson(response, 200, { success: true, reconciliation });
       return true;
     }
     const intelligenceReviewMatch = urlPath.match(
