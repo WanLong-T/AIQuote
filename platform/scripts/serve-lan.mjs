@@ -1535,7 +1535,7 @@ function localDateTime(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-async function scanJiangsuBidNotices({ days = 3, keyword = '' } = {}) {
+async function scanJiangsuBidNotices({ days = 3, keyword = '', historical = false } = {}) {
   const end = new Date();
   const start = new Date(end);
   const requestedDays = Number(days);
@@ -1561,7 +1561,7 @@ async function scanJiangsuBidNotices({ days = 3, keyword = '' } = {}) {
     cl: 200,
     terminal: '',
     condition: null,
-    time: [
+    time: historical ? [] : [
       {
         fieldName: 'infodatepx',
         startTime: localDateTime(start),
@@ -1618,6 +1618,12 @@ async function persistJiangsuBidNotices(options = {}) {
     for (const record of scan.records) {
       const externalId = String(record.infoid || record.id || record.linkurl || '').slice(0, 200);
       if (!externalId) continue;
+      // `title` contains search highlight HTML (`<em ...>`).  Persist the clean
+      // title whenever the Jiangsu API supplies it, otherwise project-name
+      // similarity and notice classification are both easily distorted.
+      const cleanTitle = String(record.titlenew || record.title || '未命名公告')
+        .replace(/<[^>]+>/g, '')
+        .trim();
       const type = classifyNotice({
         notice_type: record.categorynum === '003001007' ? 'candidate' : record.categorynum === '003001008' ? 'result' : 'other',
         title: record.title || record.titlenew,
@@ -1635,7 +1641,7 @@ async function persistJiangsuBidNotices(options = {}) {
           source.id,
           externalId,
           type,
-          String(record.title || record.titlenew || '未命名公告').slice(0, 500),
+          cleanTitle.slice(0, 500),
           String(record.fieldvalue || record.zhuanzai || '').slice(0, 100),
           sourceUrl.slice(0, 1000),
           record.infodatepx || record.infodate || null,
@@ -1648,6 +1654,26 @@ async function persistJiangsuBidNotices(options = {}) {
         ],
       );
       added += Number(insert.affectedRows || 0);
+      // Older synchronisations may already contain the same notice with a
+      // highlighted title. Refresh its searchable fields instead of leaving
+      // the stale copy untouched because of INSERT IGNORE.
+      await dbPool.query(
+        `UPDATE bid_intelligence_notices
+         SET notice_type=?, title=?, region=?, source_url=?, published_at=?,
+             content_excerpt=?, raw_payload=?, review_status='confirmed'
+         WHERE source_id=? AND external_id=?`,
+        [
+          type,
+          cleanTitle.slice(0, 500),
+          String(record.fieldvalue || record.zhuanzai || '').slice(0, 100),
+          sourceUrl.slice(0, 1000),
+          record.infodatepx || record.infodate || null,
+          String(record.content || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1000),
+          JSON.stringify(record),
+          source.id,
+          externalId,
+        ],
+      );
     }
     await dbPool.query(
       `UPDATE bid_intelligence_notices SET review_status = 'confirmed'
@@ -1899,9 +1925,26 @@ async function handleApi(request, urlPath, response) {
     if (reviewContextMatch && request.method === 'GET') {
       const projectId = decodeURIComponent(reviewContextMatch[1]);
       await autoLinkRelatedNotices(dbPool, projectId);
-      const [linkedNotices] = await dbPool.query(`SELECT n.id, n.notice_type, n.title, n.region,
+      let [linkedNotices] = await dbPool.query(`SELECT n.id, n.notice_type, n.title, n.region,
         n.source_url, n.published_at, n.content_excerpt FROM tender_project_notice_relation r
         JOIN bid_intelligence_notices n ON n.id=r.notice_id WHERE r.project_id=? ORDER BY n.published_at`, [projectId]);
+      if (!linkedNotices.some((notice) => classifyNotice(notice) === 'tender')) {
+        const [[project]] = await dbPool.query('SELECT project_name, project_code, section_code FROM tender_project_master WHERE project_id=?', [projectId]);
+        const searchTerms = [project?.project_code, project?.section_code, project?.project_name]
+          .map((value) => String(value || '').trim()).filter(Boolean);
+        for (const keyword of searchTerms.slice(0, 3)) {
+          try {
+            await persistJiangsuBidNotices({ keyword, historical: true });
+            await autoLinkRelatedNotices(dbPool, projectId);
+            [linkedNotices] = await dbPool.query(`SELECT n.id, n.notice_type, n.title, n.region,
+              n.source_url, n.published_at, n.content_excerpt FROM tender_project_notice_relation r
+              JOIN bid_intelligence_notices n ON n.id=r.notice_id WHERE r.project_id=? ORDER BY n.published_at`, [projectId]);
+            if (linkedNotices.some((notice) => classifyNotice(notice) === 'tender')) break;
+          } catch (error) {
+            console.warn(`项目 ${projectId} 历史公告回查失败：`, error instanceof Error ? error.message : error);
+          }
+        }
+      }
       await enrichBidNoticeRecords(linkedNotices);
       const context = await aggregateProjectContext(dbPool, projectId);
       if (!context) {

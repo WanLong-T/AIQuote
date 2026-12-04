@@ -113,11 +113,14 @@ export async function ensureReviewAggregationSchema(pool) {
 function noticeIdentity(notice) {
   const structured = parseJson(notice.structured_payload, {});
   const raw = parseJson(notice.raw_payload, {});
+  const sourceText = text(`${raw.content || ''} ${notice.content_excerpt || ''} ${notice.title || ''}`);
+  const sectionCodeFromText = sourceText.match(/(?:标段编号|标段编码|标段号|标段名称及编号|标段名称及标号)\s*[：:]?\s*\[?([A-Z]\d{15,})\]?/i)?.[1] || '';
+  const projectCodeFromText = sourceText.match(/(?:项目编号|工程编号|项目编码)\s*[：:]?\s*\[?([A-Z]\d{12,})\]?/i)?.[1] || '';
   return {
     structured, raw,
     projectName: text(structured.projectName || raw.projectName || raw.project_name || notice.title),
-    projectCode: text(structured.projectCode || raw.projectCode || raw.project_code),
-    sectionCode: text(structured.sectionCode || raw.sectionCode || raw.section_code || raw.bidSectionCode),
+    projectCode: text(structured.projectCode || raw.projectCode || raw.project_code || projectCodeFromText),
+    sectionCode: text(structured.sectionCode || raw.sectionCode || raw.section_code || raw.bidSectionCode || sectionCodeFromText),
     tenderer: text(structured.tenderer || raw.tenderer || raw.tender_unit || raw.purchaser),
     region: text(structured.city || raw.city || notice.region),
   };
@@ -222,7 +225,17 @@ export async function aggregateProjectContext(pool, projectId) {
   const candidatesByName = new Map(); const rejections = [];
   for (const row of rows) {
     const structured = parseJson(row.structured_payload, {}); const raw = parseJson(row.raw_payload, {});
-    const payload = { ...raw, ...structured }; const noticeType = classifyNotice({ ...row, notice_type: row.relation_type });
+    const identity = noticeIdentity({ ...row, structured_payload: structured, raw_payload: raw });
+    // Identifiers are often present only in the announcement body rather than
+    // the search API's structured fields. Feed the body-derived identifiers
+    // into aggregation as a fallback so legacy UUIDs do not appear as project
+    // codes in the review form.
+    const payload = {
+      ...raw,
+      projectCode: raw.projectCode || raw.project_code || identity.projectCode,
+      sectionCode: raw.sectionCode || raw.section_code || raw.bidSectionCode || identity.sectionCode,
+      ...structured,
+    }; const noticeType = classifyNotice({ ...row, notice_type: row.relation_type });
     for (const [field, names] of Object.entries(definitions)) {
       const value = valueAt(payload, names); if (value == null) continue;
       const preferred = fieldNoticePriority[field] || [];
