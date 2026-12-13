@@ -675,13 +675,45 @@ def load_quotas(path: Path) -> list[dict]:
     return result
 
 
+def cost_quotas(payload, quota_file):
+    rows = payload.get("provincialQuotas")
+    if payload.get("province") != "江苏省" or payload.get("profession", "建筑工程") != "建筑工程":
+        return rows or (load_quotas(quota_file) if quota_file else [])
+    if payload.get("taxMode", "一般计税") != "一般计税":
+        raise ValueError("江苏省建筑工程定额仅支持一般计税，缺少简易计税价格")
+    with (JIANGSU_DATA_ROOT / "江苏省建筑工程定额.csv").open(encoding="utf-8-sig", newline="") as f:
+        records = list(csv.DictReader(f))
+    by_code = {r["定额编号"]: r for r in records}
+    if not records or len(by_code) != len(records):
+        raise ValueError("江苏省建筑工程定额为空或编号重复")
+    if not rows:
+        rows = [dict(code=k, name=r["项目"], unit=r["定额单位"]) for k,r in by_code.items()]
+    if len(rows) != len(records) or {x["code"] for x in rows} != set(by_code):
+        raise ValueError("江苏省建筑工程定额与消耗量库编号不一致，请复核")
+    priced = []
+    for item in rows:
+        r = by_code[item["code"]]
+        if (item["name"],item["unit"]) != (r["项目"],r["定额单位"]):
+            raise ValueError("江苏定额名称或单位不一致：" + item["code"])
+        if not r["试算基价"]:
+            if not (r["人工降效率百分数"] or "待设计量" in r["标记"]):
+                raise ValueError("缺少基价：" + item["code"])
+            continue
+        values = dict(zip(("labour","material","machine","unitPrice"),
+                          (float(r[k]) for k in ("人工费","材料费","机械费","试算基价"))))
+        if not abs(sum(values[k] for k in ("labour","material","machine")) - values["unitPrice"]) < 0.001:
+            raise ValueError("江苏定额费用不平衡：" + item["code"])
+        priced.append({**item, "general": values, "priceNote": r["标记"]})
+    return priced
+
+
 def catalog_for_ui(payload: dict) -> dict:
     province = payload.get("province", "山东省")
     profession = payload.get("profession", "建筑工程")
     list_file, quota_file = catalog_paths(province, profession)
     tax_key = "general" if payload.get("taxMode", "一般计税") == "一般计税" else "simple"
     lists = load_lists(list_file)
-    quotas = payload.get("provincialQuotas") or (load_quotas(quota_file) if quota_file else [])
+    quotas = cost_quotas(payload, quota_file)
     return {
         "lists": lists,
         "quotas": [{
@@ -744,7 +776,7 @@ def calculate(payload: dict) -> dict:
     rows, parsing = read_rows(payload.get("fileName", ""), payload.get("fileBase64", ""), ai)
     emit_progress(24, "字段智能识别", f"已识别 {len(rows)} 条清单记录")
     lists = load_lists(list_file)
-    quotas = payload.get("provincialQuotas") or (load_quotas(quota_file) if quota_file else [])
+    quotas = cost_quotas(payload, quota_file)
     emit_progress(32, "加载定额数据库", f"清单库 {len(lists)} 条，定额库 {len(quotas)} 条")
     list_by_code = {item["code"]: item for item in lists}
     quota_by_code = {item["code"]: item for item in quotas}
@@ -758,6 +790,8 @@ def calculate(payload: dict) -> dict:
     for index, row in enumerate(rows[:2000]):
         query = f'{row["name"]} {row["features"]}'.strip()
         source_code = row["originalCode"]
+        if province == "江苏省" and (source_code == "13-167" or re.fullmatch(r"20-(?:[1-9]|1[0-8])", source_code)):
+            raise ValueError(f"{source_code} 需按项目人工费或设计用量另行核算，请单独复核该行")
         list_item = list_by_code.get(source_code)
         list_score = 1.0 if list_item else 0.0
         list_candidates = top_matches(query, row["unit"], lists, 20)
@@ -903,7 +937,7 @@ def calculate(payload: dict) -> dict:
         sensitivity.append({"change": change, "total": round(changed_before_tax * (1 + tax_rate), 2)})
     emit_progress(98, "生成测算结果", "正在汇总报价方案与风险分析")
     return {
-        "source": f"{province}{profession}清单库" + ("/定额库" if quotas else "（定额待补充）"),
+        "source": "江苏省建筑工程定额" if province == "江苏省" else f"{province}{profession}清单库" + ("/定额库" if quotas else "（定额待补充）"),
         "province": province,
         "profession": profession,
         "taxMode": tax_mode,
@@ -925,7 +959,7 @@ def calculate(payload: dict) -> dict:
         },
         "sensitivity": sensitivity,
         "limitations": (
-            "江苏省2026建筑与装饰工程定额及人材机消耗量已接入；当前数据库尚未包含资源单价，价格结果为零且不可直接用于报价。"
+            "江苏省建筑工程定额含估算及参考价格，仅供成本测算。人工降效和幕墙开启窗增加费需另行核算。"
             if province == "江苏省" else
             "当前价格库仅覆盖山东建筑工程；其他专业先完成清单匹配，价格结果需补充对应地区定额库。"
         ) + "AI不可用时系统会自动切换到本地规则，不会中断测算。",

@@ -37,7 +37,7 @@
         ><span>计税模式</span
         ><select v-model="form.taxMode">
           <option>一般计税</option>
-          <option>简易计税</option>
+          <option v-if="form.province !== '江苏省'">简易计税</option>
         </select></label
       >
       <label
@@ -719,7 +719,7 @@
           </aside>
           <main class="quota-browser">
             <div class="quota-toolbar">
-              <div class="quota-library-heading"><h3>{{ selectedQuotaDataset?.datasetName || '请选择省级数据库' }}</h3><span v-if="selectedQuotaDataset">版本 {{ selectedQuotaDataset.version||selectedQuotaDataset.quotaYear }} · 数据只读 · 当前每页 {{ quotaPagination.pageSize }} 条</span><select :value="selectedQuotaDatasetId" @change="changeQuotaDataset"><option v-for="dataset in quotaDatasetsForProvince" :key="dataset.id" :value="dataset.id">{{ dataset.catalogType==='bill'?'清单库':'定额库' }} · {{ dataset.profession }} · {{ dataset.quotaYear }}</option></select></div>
+              <div class="quota-library-heading"><h3>{{ selectedQuotaDataset?.province === '江苏省' && selectedQuotaDataset.catalogType === 'quota' ? '江苏省建筑工程定额' : selectedQuotaDataset?.datasetName || '请选择省级数据库' }}</h3><span v-if="selectedQuotaDataset"><template v-if="selectedQuotaDataset.province !== '江苏省'">版本 {{ selectedQuotaDataset.version||selectedQuotaDataset.quotaYear }} · </template>数据只读 · 当前每页 {{ quotaPagination.pageSize }} 条</span><select :value="selectedQuotaDatasetId" @change="changeQuotaDataset"><option v-for="dataset in quotaDatasetsForProvince" :key="dataset.id" :value="dataset.id">{{ dataset.catalogType==='bill'?'清单库':'定额库' }} · {{ dataset.profession }}<template v-if="dataset.province !== '江苏省'"> · {{ dataset.quotaYear }}</template></option></select></div>
               <form @submit.prevent="searchQuotaItems"><input v-model.trim="quotaKeyword" placeholder="搜索编码、项目名称或工作内容"><button type="submit"><q-icon name="search" />查询</button></form>
             </div>
             <p v-if="quotaLibraryError" class="config-message error">{{ quotaLibraryError }}</p>
@@ -922,7 +922,7 @@ const catalogStatusText = computed(() =>
   !catalogAvailable.value
     ? `${form.province}${form.profession}清单 · 待补充`
     : catalogHasQuota.value
-      ? `${form.province}${form.profession}清单定额 · 已配置`
+      ? form.province === '江苏省' ? '江苏省建筑工程定额 · 含估算价' : `${form.province}${form.profession}清单定额 · 已配置`
       : `${form.province}${form.profession}清单 · 已配置，定额待补充`,
 );
 function provinceOptionSuffix(province: string) {
@@ -1215,6 +1215,7 @@ function selectFile(e: Event) {
   errorMessage.value = '';
 }
 function handleCatalogChange() {
+  if (form.province === '江苏省') form.taxMode = '一般计税';
   result.value = null;
   catalogLists.value = [];
   catalogQuotas.value = [];

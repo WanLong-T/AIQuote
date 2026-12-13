@@ -979,11 +979,7 @@ async function attachProvincialQuotaCatalog(payload) {
       year: Number(dataset.quota_year),
       profession: dataset.profession,
     },
-    provincialQuotas: rows.map((row) => ({
-      ...row,
-      simple: { unitPrice: 0, labour: 0, material: 0, machine: 0 },
-      general: { unitPrice: 0, labour: 0, material: 0, machine: 0 },
-    })),
+    provincialQuotas: rows,
   };
 }
 

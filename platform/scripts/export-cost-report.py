@@ -104,7 +104,7 @@ def build_report(payload):
 
     ws.merge_cells("A1:L1")
     title = ws["A1"]
-    title.value = "工程量清单与计价表"
+    title.value = "江苏省建筑工程定额 · 工程量清单与计价表（含估算价）" if result.get("province") == "江苏省" else "工程量清单与计价表"
     title.font = Font(name="宋体", size=18, bold=True, color="1F4E79")
     title.alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 30
